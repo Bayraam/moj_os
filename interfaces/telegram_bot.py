@@ -1,12 +1,10 @@
 import logging
-from pathlib import Path
 from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 from core import config, db
 from core.config import BASE_DIR
 from core.parser import process_input
 from modules.downloads_cleaner import clean_downloads
-from modules.voice_transcriber import transcribe_audio
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -85,6 +83,8 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         tg_file = await update.message.voice.get_file()
         await tg_file.download_to_drive(custom_path=str(ogg_path))
+        from modules.voice_transcriber import transcribe_audio
+
         transcript = transcribe_audio(ogg_path)
     finally:
         if ogg_path.exists():

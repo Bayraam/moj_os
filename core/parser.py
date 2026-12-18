@@ -36,6 +36,8 @@ def process_input(text: str, created_at: str | None = None) -> str:
             lower = cmd
         elif cmd.startswith(("nadji ", "nađi ", "trazi ", "traži ")):
             lower = cmd
+        elif cmd.startswith(("obrisi ", "obriši ")):
+            lower = cmd
 
     category_map = {
         "downloads": None,
@@ -130,6 +132,18 @@ def process_input(text: str, created_at: str | None = None) -> str:
         if not found:
             return f"Nema rezultata za '{term}'."
         return "\n".join(lines)
+
+
+    delete_match = re.match(
+        r"^(?:obrisi|obriši)\s+(biljeska|bilješka|obaveza|trosak|trošak)\s+#?(\d+)$",
+        lower,
+    )
+    if delete_match:
+        kind = delete_match.group(1)
+        entry_id = int(delete_match.group(2))
+        result = db.delete_entry(kind, entry_id)
+        return result or f"Nije pronadjeno: {kind} #{entry_id}."
+
 
     done_match = re.match(r"^(?:gotovo|zavrseno|završeno)\s+#?(\d+)$", clean, re.IGNORECASE)
     if done_match:

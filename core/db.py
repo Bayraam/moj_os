@@ -159,3 +159,28 @@ def search_entries(query: str, limit: int = 5):
         "notes": notes,
         "expenses": expenses,
     }
+
+
+
+def delete_entry(kind: str, entry_id: int) -> str | None:
+    table_map = {
+        "biljeska": ("notes", "text"),
+        "bilješka": ("notes", "text"),
+        "obaveza": ("tasks", "text"),
+        "trosak": ("expenses", "item"),
+        "trošak": ("expenses", "item"),
+    }
+    key = kind.strip().lower()
+    if key not in table_map:
+        return None
+
+    table, label_col = table_map[key]
+    with get_conn() as conn:
+        row = conn.execute(
+            f"SELECT id, {label_col} FROM {table} WHERE id = ?",
+            (entry_id,),
+        ).fetchone()
+        if not row:
+            return None
+        conn.execute(f"DELETE FROM {table} WHERE id = ?", (entry_id,))
+    return f"Obrisano ({key} #{entry_id}): {row[label_col]}"

@@ -1,9 +1,12 @@
 import logging
+from pathlib import Path
 from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 from core import config, db
+from core.config import BASE_DIR
 from core.parser import process_input
 from modules.downloads_cleaner import clean_downloads
+from modules.voice_transcriber import transcribe_audio
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -71,6 +74,31 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(reply)
 
 
+async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_allowed(update) or not update.message or not update.message.voice:
+        return
+
+    tmp_dir = BASE_DIR / "data" / "tmp_voice"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    ogg_path = tmp_dir / f"{update.message.message_id}.ogg"
+
+    try:
+        tg_file = await update.message.voice.get_file()
+        await tg_file.download_to_drive(custom_path=str(ogg_path))
+        transcript = transcribe_audio(ogg_path)
+    finally:
+        if ogg_path.exists():
+            ogg_path.unlink(missing_ok=True)
+
+    if not transcript:
+        await update.message.reply_text("Nisam uspio prepoznati govor.")
+        return
+
+    sent_at = update.message.date.astimezone().strftime("%Y-%m-%d %H:%M")
+    reply = process_input(transcript, created_at=sent_at)
+    await update.message.reply_text(f"Čuo sam: {transcript}\n\n{reply}")
+
+
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE):
     logging.exception("Greska u Telegram botu", exc_info=context.error)
     if isinstance(update, Update) and update.message:
@@ -89,6 +117,7 @@ def main():
     app.add_handler(CommandHandler("danas", cmd_danas))
     app.add_handler(CommandHandler("ocisti_downloads", cmd_ocisti_downloads))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_message))
+    app.add_handler(MessageHandler(filters.VOICE, on_voice))
     app.add_error_handler(on_error)
 
     print("Telegram bot radi...")

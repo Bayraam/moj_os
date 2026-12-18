@@ -1,6 +1,7 @@
 import re
 from core import db
 from modules.downloads_cleaner import clean_downloads
+from modules.exporter import export_data
 
 
 def process_input(text: str, created_at: str | None = None) -> str:
@@ -37,6 +38,8 @@ def process_input(text: str, created_at: str | None = None) -> str:
         elif cmd.startswith(("nadji ", "nađi ", "trazi ", "traži ")):
             lower = cmd
         elif cmd.startswith(("obrisi ", "obriši ")):
+            lower = cmd
+        elif cmd.startswith("izvoz"):
             lower = cmd
 
     category_map = {
@@ -133,7 +136,6 @@ def process_input(text: str, created_at: str | None = None) -> str:
             return f"Nema rezultata za '{term}'."
         return "\n".join(lines)
 
-
     delete_match = re.match(
         r"^(?:obrisi|obriši)\s+(biljeska|bilješka|obaveza|trosak|trošak)\s+#?(\d+)$",
         lower,
@@ -144,6 +146,14 @@ def process_input(text: str, created_at: str | None = None) -> str:
         result = db.delete_entry(kind, entry_id)
         return result or f"Nije pronadjeno: {kind} #{entry_id}."
 
+    export_match = re.match(r"^izvoz(?:\s+(json|csv))?$", lower)
+    if export_match:
+        fmt = export_match.group(1) or "json"
+        try:
+            path = export_data(fmt)
+        except ValueError as exc:
+            return str(exc)
+        return f"Izvezeno ({fmt.upper()}): {path}"
 
     done_match = re.match(r"^(?:gotovo|zavrseno|završeno)\s+#?(\d+)$", clean, re.IGNORECASE)
     if done_match:

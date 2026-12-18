@@ -20,7 +20,7 @@ _MODEL: WhisperModel | None = None
 def _get_model() -> WhisperModel:
     global _MODEL
     if _MODEL is None:
-        _MODEL = WhisperModel("small", device="cpu", compute_type="int8")
+        _MODEL = WhisperModel("medium", device="cpu", compute_type="int8")
     return _MODEL
 
 

@@ -1,0 +1,24 @@
+table,id,text_or_item,amount_or_done,created_at
+tasks,1,predaj seminar sutra,0,2026-12-18 16:56
+tasks,2,Ponijeti punjac,1,2026-12-18 17:25
+notes,1,ideja: spojiti telegram,,2026-12-18 16:56
+notes,2,danas,,2026-12-18 17:50
+notes,3,ocisri instalacije,,2026-12-18 18:01
+notes,4,udno,,2026-12-18 18:17
+notes,11,knjiga 20,,2026-12-18 18:29
+notes,12,.trosak,,2026-12-18 18:29
+notes,13,.biljeska,,2026-12-18 18:29
+notes,14,Papuce,,2026-12-18 18:33
+notes,16,Krevet,,2026-12-18 18:33
+notes,19,",obrisi",,2026-12-18 23:57
+notes,20,.obrisi,,2026-12-18 23:57
+notes,21,.oprisi kafa,,2026-12-18 23:58
+notes,22,"Hvala, Niga Bro. Hvala.",,2026-12-19 00:22
+notes,23,"Brat, ovako naj trebam i znači da uradim zadatak iz matematike, koliko je 2 plus 2 i tako dalje.",,2026-12-19 00:22
+notes,24,"No, ovako trebam znači da se sutra uradi prezentacija, da se priprimi za project management, za web development. Što se tiči praksi za kodekt moram i tu rad, bavo i reku tako ko ću da sidi sutra drva kupiti.",,2026-12-19 00:25
+expenses,4,Prodavnica ove sedmice,200.0,2026-12-18 18:29
+expenses,5,Knjiga,20.0,2026-12-18 18:29
+expenses,6,fudbal,30.0,2026-12-18 18:29
+expenses,7,patike,30.0,2026-12-18 18:29
+expenses,8,kafa,3.5,2026-12-18 18:33
+expenses,9,rucak,12.0,2026-12-18 18:33

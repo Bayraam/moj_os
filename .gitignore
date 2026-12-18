@@ -4,3 +4,14 @@ __pycache__/
 .env
 data/*.db
 backups/
+exports/
+data/exports/
+*.csv
+*.json
+!package.json
+!package-lock.json
+!tsconfig.json
+!*.example.json
+data/tmp_voice/
+*.ogg
+*.wav

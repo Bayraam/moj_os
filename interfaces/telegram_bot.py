@@ -1,0 +1,83 @@
+from telegram import Update
+from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
+from core import config, db
+from core.parser import process_input
+from modules.downloads_cleaner import clean_downloads
+
+
+def is_allowed(update: Update) -> bool:
+    if not config.ALLOWED_USER_ID:
+        return True
+    user = update.effective_user
+    return user is not None and str(user.id) == config.ALLOWED_USER_ID
+
+
+async def cmd_danas(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_allowed(update) or not update.message:
+        return
+
+    tasks = db.get_open_tasks()
+    lines = ["Otvorene obaveze:"]
+    if tasks:
+        for t in tasks:
+            lines.append(f"{t['id']}. {t['text']}")
+    else:
+        lines.append("Nema otvorenih obaveza.")
+
+    _, total = db.get_month_expenses()
+    lines.append(f"\nOvaj mjesec: {total:.2f} KM")
+    await update.message.reply_text("\n".join(lines))
+
+
+async def cmd_ocisti_downloads(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_allowed(update) or not update.message:
+        return
+
+    apply = bool(context.args and context.args[0].lower() == "apply")
+    try:
+        actions = clean_downloads(apply=apply)
+    except FileNotFoundError as exc:
+        await update.message.reply_text(str(exc))
+        return
+
+    if not actions:
+        await update.message.reply_text("Downloads je vec uredan (nema fajlova za premjestanje).")
+        return
+
+    mode = "PRIMIJENJENO" if apply else "DRY-RUN"
+    lines = [f"Downloads [{mode}] — {len(actions)} fajlova:"]
+    for src, dst, category in actions[:20]:
+        lines.append(f"- {src.name} -> {category}/{dst.name}")
+    if len(actions) > 20:
+        lines.append(f"... i jos {len(actions) - 20} fajlova.")
+    if not apply:
+        lines.append("\nZa premjestanje posalji: /ocisti_downloads apply")
+
+    await update.message.reply_text("\n".join(lines))
+
+
+async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_allowed(update) or not update.message or not update.message.text:
+        return
+
+    sent_at = update.message.date.astimezone().strftime("%Y-%m-%d %H:%M")
+    reply = process_input(update.message.text, created_at=sent_at)
+    await update.message.reply_text(reply)
+
+
+def main():
+    if not config.BOT_TOKEN:
+        raise SystemExit("Upisi BOT_TOKEN u .env fajl!")
+
+    db.init_db()
+    app = Application.builder().token(config.BOT_TOKEN).build()
+    app.add_handler(CommandHandler("danas", cmd_danas))
+    app.add_handler(CommandHandler("ocisti_downloads", cmd_ocisti_downloads))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_message))
+
+    print("Telegram bot radi...")
+    app.run_polling()
+
+
+if __name__ == "__main__":
+    main()

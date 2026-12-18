@@ -70,6 +70,11 @@ def process_input(text: str, created_at: str | None = None) -> str:
         lines.append(f"\nUkupno: {total:.2f} KM")
         return "\n".join(lines)
 
+    if lower in ("undo", "obrisi zadnji trosak", "obriši zadnji trošak"):
+        result = db.undo_last_entry()
+        return result or "Nema nicega za ponistavanje."
+
+
     done_match = re.match(r"^(?:gotovo|zavrseno|završeno)\s+#?(\d+)$", clean, re.IGNORECASE)
     if done_match:
         task_id = int(done_match.group(1))

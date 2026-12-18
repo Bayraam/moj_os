@@ -99,3 +99,41 @@ def get_recent_notes(limit: int = 5):
             "SELECT id, text, created_at FROM notes ORDER BY id DESC LIMIT ?",
             (limit,),
         ).fetchall()
+
+
+
+def undo_last_entry():
+    with get_conn() as conn:
+        expense = conn.execute(
+            "SELECT id, item, amount, created_at FROM expenses ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        note = conn.execute(
+            "SELECT id, text, created_at FROM notes ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        task = conn.execute(
+            "SELECT id, text, created_at FROM tasks WHERE done = 0 ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+
+        candidates = []
+        if expense:
+            candidates.append((expense["created_at"], expense["id"], "expense", expense))
+        if note:
+            candidates.append((note["created_at"], note["id"], "note", note))
+        if task:
+            candidates.append((task["created_at"], task["id"], "task", task))
+
+        if not candidates:
+            return None
+
+        # Napomena: created_at je u formatu YYYY-MM-DD HH:MM, pa unosi u istoj minuti mogu imati isti timestamp.
+        _, _, kind, row = max(candidates, key=lambda c: (c[0], c[1]))
+
+        if kind == "expense":
+            conn.execute("DELETE FROM expenses WHERE id = ?", (row["id"],))
+            return f"Obrisan zadnji trosak: {row['item']} - {row['amount']:.2f} KM"
+        if kind == "note":
+            conn.execute("DELETE FROM notes WHERE id = ?", (row["id"],))
+            return f"Obrisana zadnja biljeska: {row['text']}"
+        conn.execute("DELETE FROM tasks WHERE id = ?", (row["id"],))
+        return f"Obrisana zadnja obaveza #{row['id']}: {row['text']}"
+

@@ -1,8 +1,14 @@
+import logging
 from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 from core import config, db
 from core.parser import process_input
 from modules.downloads_cleaner import clean_downloads
+
+logging.basicConfig(
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    level=logging.INFO,
+)
 
 
 def is_allowed(update: Update) -> bool:
@@ -65,6 +71,15 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(reply)
 
 
+async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE):
+    logging.exception("Greska u Telegram botu", exc_info=context.error)
+    if isinstance(update, Update) and update.message:
+        try:
+            await update.message.reply_text("Doslo je do greske pri obradi poruke.")
+        except Exception:
+            pass
+
+
 def main():
     if not config.BOT_TOKEN:
         raise SystemExit("Upisi BOT_TOKEN u .env fajl!")
@@ -74,6 +89,7 @@ def main():
     app.add_handler(CommandHandler("danas", cmd_danas))
     app.add_handler(CommandHandler("ocisti_downloads", cmd_ocisti_downloads))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_message))
+    app.add_error_handler(on_error)
 
     print("Telegram bot radi...")
     app.run_polling()

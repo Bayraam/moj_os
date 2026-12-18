@@ -10,6 +10,33 @@ def process_input(text: str, created_at: str | None = None) -> str:
 
     lower = clean.lower()
 
+    # Podrška za "." prefiks na početku poruke (npr. .danas, .troskovi, .biljeske, .undo, .nadji)
+    if lower.startswith(".") and not lower.startswith(".."):
+        cmd = lower[1:].strip()
+
+        if cmd in ("danas", "pregled"):
+            tasks = db.get_open_tasks()
+            _, total = db.get_month_expenses()
+            lines = ["Danas — otvorene obaveze:"]
+            if tasks:
+                for t in tasks:
+                    lines.append(f"{t['id']}. {t['text']}")
+            else:
+                lines.append("Nema otvorenih obaveza.")
+            lines.append(f"\nOvaj mjesec: {total:.2f} KM")
+            return "\n".join(lines)
+
+        if cmd in ("biljeske", "bilješke"):
+            lower = "biljeske"
+        elif cmd in ("troskovi", "troškovi"):
+            lower = "troskovi"
+        elif cmd in ("undo", "obrisi zadnji trosak", "obriši zadnji trošak"):
+            lower = "undo"
+        elif cmd.startswith(("ocisti ", "očisti ", "pocisti ", "počisti ")):
+            lower = cmd
+        elif cmd.startswith(("nadji ", "nađi ", "trazi ", "traži ")):
+            lower = cmd
+
     category_map = {
         "downloads": None,
         "sve": None,
@@ -74,6 +101,35 @@ def process_input(text: str, created_at: str | None = None) -> str:
         result = db.undo_last_entry()
         return result or "Nema nicega za ponistavanje."
 
+    search_match = re.match(r"^(?:nadji|nađi|trazi|traži)\s+(.+)$", lower)
+    if search_match:
+        term = search_match.group(1).strip()
+        res = db.search_entries(term, limit=5)
+        lines = [f"Rezultati za '{term}':"]
+        found = False
+
+        if res["tasks"]:
+            found = True
+            lines.append("Obaveze:")
+            for t in res["tasks"]:
+                status = "✓" if t["done"] else " "
+                lines.append(f"  [{status}] #{t['id']} {t['text']}")
+
+        if res["notes"]:
+            found = True
+            lines.append("Biljeske:")
+            for n in res["notes"]:
+                lines.append(f"  #{n['id']} {n['text']}")
+
+        if res["expenses"]:
+            found = True
+            lines.append("Troskovi:")
+            for e in res["expenses"]:
+                lines.append(f"  - {e['item']}: {e['amount']:.2f} KM")
+
+        if not found:
+            return f"Nema rezultata za '{term}'."
+        return "\n".join(lines)
 
     done_match = re.match(r"^(?:gotovo|zavrseno|završeno)\s+#?(\d+)$", clean, re.IGNORECASE)
     if done_match:

@@ -137,3 +137,25 @@ def undo_last_entry():
         conn.execute("DELETE FROM tasks WHERE id = ?", (row["id"],))
         return f"Obrisana zadnja obaveza #{row['id']}: {row['text']}"
 
+
+
+def search_entries(query: str, limit: int = 5):
+    pattern = f"%{query.strip()}%"
+    with get_conn() as conn:
+        tasks = conn.execute(
+            "SELECT id, text, done, created_at FROM tasks WHERE text LIKE ? ORDER BY id DESC LIMIT ?",
+            (pattern, limit),
+        ).fetchall()
+        notes = conn.execute(
+            "SELECT id, text, created_at FROM notes WHERE text LIKE ? ORDER BY id DESC LIMIT ?",
+            (pattern, limit),
+        ).fetchall()
+        expenses = conn.execute(
+            "SELECT id, item, amount, created_at FROM expenses WHERE item LIKE ? ORDER BY id DESC LIMIT ?",
+            (pattern, limit),
+        ).fetchall()
+    return {
+        "tasks": tasks,
+        "notes": notes,
+        "expenses": expenses,
+    }

@@ -74,6 +74,26 @@ def get_month_expenses(month_prefix: str | None = None):
         return rows, total
 
 
+def get_day_expenses(day_prefix: str | None = None):
+    prefix = day_prefix or datetime.now().strftime("%Y-%m-%d")
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT item, amount, created_at FROM expenses WHERE created_at LIKE ? ORDER BY id DESC",
+            (f"{prefix}%",),
+        ).fetchall()
+        total = sum(row["amount"] for row in rows)
+        return rows, total
+
+
+def get_day_notes(day_prefix: str | None = None, limit: int = 5):
+    prefix = day_prefix or datetime.now().strftime("%Y-%m-%d")
+    with get_conn() as conn:
+        return conn.execute(
+            "SELECT id, text, created_at FROM notes WHERE created_at LIKE ? ORDER BY id DESC LIMIT ?",
+            (f"{prefix}%", limit),
+        ).fetchall()
+
+
 def add_note(text: str, created_at: str | None = None):
     ts = created_at or datetime.now().strftime("%Y-%m-%d %H:%M")
     with get_conn() as conn:
@@ -92,14 +112,12 @@ def complete_task(task_id: int) -> bool:
         return cur.rowcount > 0
 
 
-
 def get_recent_notes(limit: int = 5):
     with get_conn() as conn:
         return conn.execute(
             "SELECT id, text, created_at FROM notes ORDER BY id DESC LIMIT ?",
             (limit,),
         ).fetchall()
-
 
 
 def undo_last_entry():
@@ -138,7 +156,6 @@ def undo_last_entry():
         return f"Obrisana zadnja obaveza #{row['id']}: {row['text']}"
 
 
-
 def search_entries(query: str, limit: int = 5):
     pattern = f"%{query.strip()}%"
     with get_conn() as conn:
@@ -159,7 +176,6 @@ def search_entries(query: str, limit: int = 5):
         "notes": notes,
         "expenses": expenses,
     }
-
 
 
 def delete_entry(kind: str, entry_id: int) -> str | None:

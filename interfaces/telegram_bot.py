@@ -20,6 +20,88 @@ def is_allowed(update: Update) -> bool:
     return user is not None and str(user.id) == config.ALLOWED_USER_ID
 
 
+def _normalize_delete_kind(raw_kind: str) -> str:
+    k = raw_kind.strip().lower()
+    mapping = {
+        "biljeska": "biljeska",
+        "bilješka": "biljeska",
+        "biljesku": "biljeska",
+        "bilješku": "biljeska",
+        "biljeske": "biljeska",
+        "bilješke": "biljeska",
+        "obaveza": "obaveza",
+        "obavezu": "obaveza",
+        "obaveze": "obaveza",
+        "trosak": "trosak",
+        "trošak": "trosak",
+        "troska": "trosak",
+        "troška": "trosak",
+        "troskove": "trosak",
+        "troškove": "trosak",
+    }
+    return mapping.get(k, k)
+
+
+async def _reply_pomoc(update: Update):
+    if not update.message:
+        return
+
+    lines = [
+        "Tiki komande:",
+        "- .danas — obaveze, današnji troškovi, bilješke i mjesečni zbir",
+        "- .zadnje — zadnje bilješke i otvorene obaveze sa ID-ovima",
+        "- .gotovo <id> — označi obavezu kao završenu",
+        "- .obrisi <biljeska|obaveza|trosak> <id> — obriši konkretan unos",
+        "- .stat [YYYY-MM] — statistika po mjesecima ili detalji mjeseca",
+        "- .ocisti_downloads [apply] — dry-run ili premještanje fajlova",
+        "- .pomoc — ovaj pregled",
+        "\nRezervne / komande: /danas, /zadnje, /gotovo, /obrisi, /stat, /ocisti_downloads, /pomoc",
+        "Običan tekst ili glasovna poruka ide direktno u parser.",
+    ]
+    await update.message.reply_text("\n".join(lines))
+
+
+async def _reply_obrisi(update: Update, args: list[str]):
+    if not update.message:
+        return
+
+    if len(args) < 2 or not args[1].isdigit():
+        await update.message.reply_text("Upotreba: .obrisi <biljeska|obaveza|trosak> <id>")
+        return
+
+    kind = _normalize_delete_kind(args[0])
+    entry_id = int(args[1])
+    result = db.delete_entry(kind, entry_id)
+    if result:
+        await update.message.reply_text(result)
+    else:
+        await update.message.reply_text(f"Nije pronađen unos ({kind} #{entry_id}).")
+
+
+async def _reply_zadnje(update: Update):
+    if not update.message:
+        return
+
+    notes = db.get_recent_notes(limit=5)
+    tasks = db.get_open_tasks()
+
+    lines = ["Zadnje bilješke:"]
+    if notes:
+        for n in notes:
+            lines.append(f"- #{n['id']} {n['text']} ({n['created_at']})")
+    else:
+        lines.append("Nema bilješki.")
+
+    lines.append("\nOtvorene obaveze:")
+    if tasks:
+        for t in tasks[:5]:
+            lines.append(f"- #{t['id']} {t['text']}")
+    else:
+        lines.append("Nema otvorenih obaveza.")
+
+    await update.message.reply_text("\n".join(lines))
+
+
 async def _reply_danas(update: Update):
     if not update.message:
         return
@@ -122,6 +204,24 @@ async def _reply_stat(update: Update, args: list[str]):
     await update.message.reply_text("\n".join(lines))
 
 
+async def cmd_pomoc(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_allowed(update) or not update.message:
+        return
+    await _reply_pomoc(update)
+
+
+async def cmd_obrisi(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_allowed(update) or not update.message:
+        return
+    await _reply_obrisi(update, context.args or [])
+
+
+async def cmd_zadnje(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_allowed(update) or not update.message:
+        return
+    await _reply_zadnje(update)
+
+
 async def cmd_danas(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_allowed(update) or not update.message:
         return
@@ -154,6 +254,15 @@ async def on_dot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     cmd = parts[0].lower()
     args = parts[1:]
 
+    if cmd == ".pomoc":
+        await _reply_pomoc(update)
+        return
+    if cmd == ".obrisi":
+        await _reply_obrisi(update, args)
+        return
+    if cmd == ".zadnje":
+        await _reply_zadnje(update)
+        return
     if cmd == ".danas":
         await _reply_danas(update)
         return
@@ -223,6 +332,9 @@ def main():
 
     db.init_db()
     app = Application.builder().token(config.BOT_TOKEN).build()
+    app.add_handler(CommandHandler("pomoc", cmd_pomoc))
+    app.add_handler(CommandHandler("obrisi", cmd_obrisi))
+    app.add_handler(CommandHandler("zadnje", cmd_zadnje))
     app.add_handler(CommandHandler("danas", cmd_danas))
     app.add_handler(CommandHandler("ocisti_downloads", cmd_ocisti_downloads))
     app.add_handler(CommandHandler("gotovo", cmd_gotovo))

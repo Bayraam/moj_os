@@ -9,7 +9,7 @@ from telegram.ext import (
     MessageHandler,
     filters,
 )
-from core import config, db
+from core import config, db, extensions
 from core.config import BASE_DIR
 from core.parser import process_input
 from modules.downloads_cleaner import clean_downloads
@@ -34,7 +34,10 @@ def _voice_reclassify_keyboard() -> InlineKeyboardMarkup:
                 InlineKeyboardButton("Bilješka", callback_data="reclass:note"),
                 InlineKeyboardButton("Trošak", callback_data="reclass:expense"),
                 InlineKeyboardButton("Obaveza", callback_data="reclass:task"),
-            ]
+            ],
+            [
+                InlineKeyboardButton("Poništi", callback_data="undo:last"),
+            ],
         ]
     )
 
@@ -68,6 +71,7 @@ async def _reply_pomoc(update: Update):
     lines = [
         "Tiki komande:",
         "- .danas — obaveze, današnji troškovi, bilješke i mjesečni zbir",
+        "- .sedmica — pregled zadnjih 7 dana, kategorije, tagovi i status izvoza",
         "- .zadnje — zadnje bilješke i otvorene obaveze sa ID-ovima",
         "- .nadji <pojam> — pretraga obaveza, bilješki i troškova",
         "- .gotovo <id> — označi obavezu kao završenu",
@@ -75,10 +79,23 @@ async def _reply_pomoc(update: Update):
         "- .stat [YYYY-MM] — statistika po mjesecima ili detalji mjeseca",
         "- .ocisti_downloads [apply] — dry-run ili premještanje fajlova",
         "- .pomoc — ovaj pregled",
-        "\nRezervne / komande: /danas, /zadnje, /nadji, /gotovo, /obrisi, /stat, /ocisti_downloads, /pomoc",
+        "\nRezervne / komande: /danas, /sedmica, /zadnje, /nadji, /gotovo, /obrisi, /stat, /ocisti_downloads, /pomoc",
         "Običan tekst ili glasovna poruka ide direktno u parser.",
     ]
     await update.message.reply_text("\n".join(lines))
+
+
+async def _reply_sedmica(update: Update, args: list[str]):
+    if not update.message:
+        return
+
+    days = 7
+    if args and args[0].isdigit():
+        days = max(1, min(90, int(args[0])))
+
+    digest = extensions.weekly_digest(days=days)
+    exp_status = extensions.exports_status()
+    await update.message.reply_text(f"{digest}\n- {exp_status}")
 
 
 async def _reply_nadji(update: Update, args: list[str]):
@@ -269,6 +286,12 @@ async def cmd_pomoc(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await _reply_pomoc(update)
 
 
+async def cmd_sedmica(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_allowed(update) or not update.message:
+        return
+    await _reply_sedmica(update, context.args or [])
+
+
 async def cmd_nadji(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_allowed(update) or not update.message:
         return
@@ -321,6 +344,9 @@ async def on_dot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if cmd == ".pomoc":
         await _reply_pomoc(update)
+        return
+    if cmd == ".sedmica":
+        await _reply_sedmica(update, args)
         return
     if cmd == ".nadji":
         await _reply_nadji(update, args)
@@ -382,24 +408,29 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     sent_at = update.message.date.astimezone().strftime("%Y-%m-%d %H:%M")
     reply = process_input(transcript, created_at=sent_at)
+    tags = extensions.extract_tags(transcript)
+    tag_line = f"\nTagovi: {', '.join(f'#{t}' for t in tags)}" if tags else ""
     await update.message.reply_text(
-        f"Čuo sam: {transcript}\n\n{reply}",
+        f"Čuo sam: {transcript}\n\n{reply}{tag_line}",
         reply_markup=_voice_reclassify_keyboard(),
     )
 
 
-async def on_reclassify_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     if not query or not is_allowed(update):
         return
 
     await query.answer()
     data = query.data or ""
-    if not data.startswith("reclass:"):
-        return
 
-    target_kind = data.split(":", 1)[1]
-    result = db.reclassify_last_entry(target_kind)
+    if data == "undo:last":
+        result = db.undo_last_entry() or "Nema unosa za poništavanje."
+    elif data.startswith("reclass:"):
+        target_kind = data.split(":", 1)[1]
+        result = db.reclassify_last_entry(target_kind)
+    else:
+        return
 
     base_text = query.message.text if query.message and query.message.text else ""
     updated_text = f"{base_text}\n\n[{result}]" if base_text else result
@@ -426,6 +457,7 @@ def main():
     db.init_db()
     app = Application.builder().token(config.BOT_TOKEN).build()
     app.add_handler(CommandHandler("pomoc", cmd_pomoc))
+    app.add_handler(CommandHandler("sedmica", cmd_sedmica))
     app.add_handler(CommandHandler("nadji", cmd_nadji))
     app.add_handler(CommandHandler("obrisi", cmd_obrisi))
     app.add_handler(CommandHandler("zadnje", cmd_zadnje))
@@ -433,7 +465,7 @@ def main():
     app.add_handler(CommandHandler("ocisti_downloads", cmd_ocisti_downloads))
     app.add_handler(CommandHandler("gotovo", cmd_gotovo))
     app.add_handler(CommandHandler("stat", cmd_stat))
-    app.add_handler(CallbackQueryHandler(on_reclassify_callback, pattern=r"^reclass:"))
+    app.add_handler(CallbackQueryHandler(on_callback, pattern=r"^(reclass:|undo:last$)"))
     app.add_handler(MessageHandler(filters.TEXT & filters.Regex(re.compile(r"^\.")), on_dot_command))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_message))
     app.add_handler(MessageHandler(filters.VOICE, on_voice))

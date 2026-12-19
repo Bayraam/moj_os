@@ -113,6 +113,24 @@ Downloads cleanup that is **dry-run by default**, plus rolling SQLite backups.
 
 </td>
 </tr>
+<tr>
+<td width="50%" valign="top">
+
+### ☑️ Interactive `.obrisi` picker
+Inline checkbox menu (`☐` / `☑`) with filters (`All`, `⏰`, `✅`, `📝`, `💸`) for bulk-deleting reminders, tasks, notes and expenses. Direct deletion (`.obrisi <kind> <id>`) still works.
+
+<sub><code>interfaces/telegram_bot.py</code></sub>
+
+</td>
+<td width="50%" valign="top">
+
+### 🗣️ Voice reminders
+Transcripts like `podsjeti me ...` are normalized and scheduled straight as reminders, instead of being saved as plain notes.
+
+<sub><code>modules/voice_transcriber.py</code> · <code>modules/reminders.py</code></sub>
+
+</td>
+</tr>
 </table>
 
 ---
@@ -200,7 +218,7 @@ That's it. Open Telegram, say hi to your bot, and type `.pomoc`.
 | | Group | Commands |
 | :-: | --- | --- |
 | 📊 | **Overview** | `.danas` · `.sedmica` · `.mjeseci [YYYY-MM]` · `.stat [YYYY-MM]` |
-| 📝 | **Entries** | `.biljeske` · `.zadnje` · `.nadji <query>` · `.gotovo <id>` · `.obrisi <kind> <id>` |
+| 📝 | **Entries** | `.biljeske` · `.zadnje` · `.nadji <query>` · `.gotovo <id>` · `.obrisi` (picker) · `.obrisi <kind> <id>` |
 | 🎯 | **Focus & reminders** | `.fokus [a \| b \| c]` · `.podsjeti [when + text]` |
 | 🔧 | **Tools & sync** | `.email` · `.notion [text]` · `.ispravi <text>` · `.ocisti_downloads [apply]` · `.pomoc` |
 

@@ -5,3 +5,6 @@ data/backups/
 data/tmp_voice/
 __pycache__/
 *.pyc
+hf_cache/
+.env
+data/tmp_voice/

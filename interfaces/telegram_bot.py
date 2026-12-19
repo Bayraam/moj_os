@@ -1,7 +1,11 @@
-from datetime import time
+import asyncio
+from datetime import datetime, time
 import logging
+import os
 import re
+from zoneinfo import ZoneInfo
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.error import TimedOut
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -10,11 +14,21 @@ from telegram.ext import (
     MessageHandler,
     filters,
 )
+from telegram.request import HTTPXRequest
 from core import config, db, extensions
 from core.config import BASE_DIR
-from core.parser import process_input
+from core.parser import parse_reminder_text, process_input
 from modules.downloads_cleaner import clean_downloads
+from modules.email_digest import fetch_important_emails_summary, is_email_configured
 from modules.notion_sync import append_notion_entry, is_notion_configured
+from modules.reminders import (
+    add_reminder,
+    init_reminders_db,
+    list_pending_reminders,
+    pop_due_reminders,
+)
+
+TZ = ZoneInfo("Europe/Sarajevo")
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -73,6 +87,7 @@ async def _reply_pomoc(update: Update):
     lines = [
         "Tiki komande:",
         "- .danas — obaveze, današnji troškovi, bilješke i mjesečni zbir",
+        "- .biljeske — zadnje bilješke sa ID-ovima",
         "- .sedmica — pregled zadnjih 7 dana, kategorije, tagovi i status izvoza",
         "- .notion [tekst] — pošalji bilješku u Notion (ili zadnju bilješku)",
         "- .mjeseci [YYYY-MM] — poređenje potrošnje sa prethodnim mjesecom",
@@ -81,13 +96,70 @@ async def _reply_pomoc(update: Update):
         "- .nadji <pojam> — pretraga obaveza, bilješki i troškova",
         "- .gotovo <id> — označi obavezu kao završenu",
         "- .obrisi <biljeska|obaveza|trosak> <id> — obriši konkretan unos",
+        "- .ispravi <tekst> — ispravi zadnju glasovnu bilješku i ponovo parsiraj",
+        "- .podsjeti [vrijeme + tekst] — lista ili zakazivanje notifikacije",
+        "- .email — sažetak najbitnijih nepročitanih emailova",
         "- .stat [YYYY-MM] — statistika po mjesecima ili detalji mjeseca",
         "- .ocisti_downloads [apply] — dry-run ili premještanje fajlova",
         "- .pomoc — ovaj pregled",
-        "\nRezervne / komande: /danas, /sedmica, /notion, /mjeseci, /fokus, /zadnje, /nadji, /gotovo, /obrisi, /stat, /ocisti_downloads, /pomoc",
+        "\nRezervne / komande: /danas, /biljeske, /sedmica, /notion, /mjeseci, /fokus, /zadnje, /nadji, /gotovo, /obrisi, /ispravi, /podsjeti, /email, /stat, /ocisti_downloads, /pomoc",
         "Bilješke se automatski šalju u Notion; običan tekst ili glasovna poruka ide u parser.",
     ]
     await update.message.reply_text("\n".join(lines))
+
+
+async def _reply_biljeske(update: Update):
+    if not update.message:
+        return
+
+    notes = db.get_recent_notes(limit=10)
+    if not notes:
+        await update.message.reply_text("Nema sačuvanih bilješki.")
+        return
+
+    lines = ["Zadnje bilješke:"]
+    for n in reversed(notes):
+        lines.append(f"{n['id']}. {n['text']}")
+    await update.message.reply_text("\n".join(lines))
+
+
+async def _reply_podsjeti(update: Update, args: list[str]):
+    if not update.message:
+        return
+
+    raw = " ".join(args).strip()
+    if not raw:
+        pending = list_pending_reminders()
+        if not pending:
+            await update.message.reply_text(
+                "Nema aktivnih podsjetnika. Primjer: .podsjeti za 20 min nazovi doktora"
+            )
+            return
+        lines = ["Aktivni podsjetnici:"]
+        for rid, text, due_iso in pending:
+            due_str = datetime.fromisoformat(due_iso).astimezone(TZ).strftime("%Y-%m-%d %H:%M")
+            lines.append(f"- #{rid} {due_str}: {text}")
+        await update.message.reply_text("\n".join(lines))
+        return
+
+    due_at, task_text = parse_reminder_text(raw, tz_name="Europe/Sarajevo")
+    if not due_at:
+        await update.message.reply_text(
+            "Nisam prepoznao vrijeme. Probaj: 'za 15 min', 'za 2 sata', 'sutra u 09:00'."
+        )
+        return
+
+    rid = add_reminder(task_text, due_at)
+    await update.message.reply_text(
+        f"Podsjetnik #{rid} zakazan za {due_at.strftime('%Y-%m-%d %H:%M')}: {task_text}"
+    )
+
+
+async def _reply_email(update: Update):
+    if not update.message:
+        return
+    summary = await asyncio.to_thread(fetch_important_emails_summary, 5)
+    await update.message.reply_text(summary)
 
 
 async def _reply_sedmica(update: Update, args: list[str]):
@@ -115,7 +187,7 @@ async def _reply_notion(update: Update, args: list[str]):
 
     custom_text = " ".join(args).strip()
     if custom_text:
-        sent_at = update.message.date.astimezone().strftime("%Y-%m-%d %H:%M")
+        sent_at = update.message.date.astimezone(TZ).strftime("%Y-%m-%d %H:%M")
         ok, msg = append_notion_entry("biljeska", custom_text, created_at=sent_at)
         await update.message.reply_text(
             "Bilješka poslana u Notion." if ok else f"Greška pri slanju u Notion: {msg}"
@@ -223,6 +295,38 @@ async def _reply_obrisi(update: Update, args: list[str]):
         await update.message.reply_text(result)
     else:
         await update.message.reply_text(f"Nije pronađen unos ({kind} #{entry_id}).")
+
+
+async def _reply_ispravi(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    args: list[str],
+):
+    if not update.message:
+        return
+
+    new_text = " ".join(args).strip()
+    if not new_text:
+        await update.message.reply_text("Upotreba: .ispravi <tačan tekst zadnje glasovne>")
+        return
+
+    prev_text = context.user_data.get("last_voice_transcript")
+    if not prev_text:
+        await update.message.reply_text("Nema sačuvane glasovne poruke za ispravku.")
+        return
+
+    db.undo_last_entry()
+    sent_at = update.message.date.astimezone(TZ).strftime("%Y-%m-%d %H:%M")
+    reply = process_input(new_text, created_at=sent_at)
+    tags = extensions.extract_tags(new_text)
+    tag_line = f"\nTagovi: {', '.join(f'#{t}' for t in tags)}" if tags else ""
+
+    context.user_data["last_voice_transcript"] = new_text
+    context.user_data["last_voice_created_at"] = sent_at
+    await update.message.reply_text(
+        f"Ispravljeno u: {new_text}\n\n{reply}{tag_line}",
+        reply_markup=_voice_reclassify_keyboard(),
+    )
 
 
 async def _reply_zadnje(update: Update):
@@ -357,6 +461,24 @@ async def cmd_pomoc(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await _reply_pomoc(update)
 
 
+async def cmd_biljeske(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_allowed(update) or not update.message:
+        return
+    await _reply_biljeske(update)
+
+
+async def cmd_podsjeti(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_allowed(update) or not update.message:
+        return
+    await _reply_podsjeti(update, context.args or [])
+
+
+async def cmd_email(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_allowed(update) or not update.message:
+        return
+    await _reply_email(update)
+
+
 async def cmd_sedmica(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_allowed(update) or not update.message:
         return
@@ -393,6 +515,12 @@ async def cmd_obrisi(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await _reply_obrisi(update, context.args or [])
 
 
+async def cmd_ispravi(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_allowed(update) or not update.message:
+        return
+    await _reply_ispravi(update, context, context.args or [])
+
+
 async def cmd_zadnje(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_allowed(update) or not update.message:
         return
@@ -426,10 +554,25 @@ async def cmd_stat(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def job_morning_digest(context: ContextTypes.DEFAULT_TYPE):
     if not config.ALLOWED_USER_ID:
         return
+    parts = [extensions.morning_digest_text()]
+    if is_email_configured():
+        email_sum = await asyncio.to_thread(fetch_important_emails_summary, 3)
+        parts.append(email_sum)
     await context.bot.send_message(
         chat_id=int(config.ALLOWED_USER_ID),
-        text=extensions.morning_digest_text(),
+        text="\n\n".join(parts),
     )
+
+
+async def job_check_reminders(context: ContextTypes.DEFAULT_TYPE):
+    if not config.ALLOWED_USER_ID:
+        return
+    due = pop_due_reminders()
+    for rid, text, _ in due:
+        await context.bot.send_message(
+            chat_id=int(config.ALLOWED_USER_ID),
+            text=f"Podsjetnik #{rid}: {text}",
+        )
 
 
 async def on_dot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -442,6 +585,15 @@ async def on_dot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if cmd == ".pomoc":
         await _reply_pomoc(update)
+        return
+    if cmd in (".biljeske", ".bilješke"):
+        await _reply_biljeske(update)
+        return
+    if cmd == ".podsjeti":
+        await _reply_podsjeti(update, args)
+        return
+    if cmd == ".email":
+        await _reply_email(update)
         return
     if cmd == ".sedmica":
         await _reply_sedmica(update, args)
@@ -461,6 +613,9 @@ async def on_dot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if cmd == ".obrisi":
         await _reply_obrisi(update, args)
         return
+    if cmd == ".ispravi":
+        await _reply_ispravi(update, context, args)
+        return
     if cmd == ".zadnje":
         await _reply_zadnje(update)
         return
@@ -477,7 +632,7 @@ async def on_dot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await _reply_stat(update, args)
         return
 
-    sent_at = update.message.date.astimezone().strftime("%Y-%m-%d %H:%M")
+    sent_at = update.message.date.astimezone(TZ).strftime("%Y-%m-%d %H:%M")
     reply = process_input(update.message.text, created_at=sent_at)
     await update.message.reply_text(reply)
 
@@ -486,7 +641,7 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_allowed(update) or not update.message or not update.message.text:
         return
 
-    sent_at = update.message.date.astimezone().strftime("%Y-%m-%d %H:%M")
+    sent_at = update.message.date.astimezone(TZ).strftime("%Y-%m-%d %H:%M")
     reply = process_input(update.message.text, created_at=sent_at)
     await update.message.reply_text(reply)
 
@@ -500,11 +655,23 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ogg_path = tmp_dir / f"{update.message.message_id}.ogg"
 
     try:
-        tg_file = await update.message.voice.get_file()
+        tg_file = None
+        for attempt in range(3):
+            try:
+                tg_file = await update.message.voice.get_file(
+                    read_timeout=30,
+                    write_timeout=30,
+                )
+                break
+            except TimedOut:
+                if attempt == 2:
+                    raise
+                await asyncio.sleep(1.5 * (attempt + 1))
+
         await tg_file.download_to_drive(custom_path=str(ogg_path))
         from modules.voice_transcriber import transcribe_audio
 
-        transcript = transcribe_audio(ogg_path)
+        transcript = await asyncio.to_thread(transcribe_audio, ogg_path)
     finally:
         if ogg_path.exists():
             ogg_path.unlink(missing_ok=True)
@@ -513,10 +680,14 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Nisam uspio prepoznati govor.")
         return
 
-    sent_at = update.message.date.astimezone().strftime("%Y-%m-%d %H:%M")
+    sent_at = update.message.date.astimezone(TZ).strftime("%Y-%m-%d %H:%M")
     reply = process_input(transcript, created_at=sent_at)
     tags = extensions.extract_tags(transcript)
     tag_line = f"\nTagovi: {', '.join(f'#{t}' for t in tags)}" if tags else ""
+
+    context.user_data["last_voice_transcript"] = transcript
+    context.user_data["last_voice_created_at"] = sent_at
+
     await update.message.reply_text(
         f"Čuo sam: {transcript}\n\n{reply}{tag_line}",
         reply_markup=_voice_reclassify_keyboard(),
@@ -563,14 +734,31 @@ def main():
 
     db.init_db()
     extensions.init_extensions_tables()
-    app = Application.builder().token(config.BOT_TOKEN).build()
+    init_reminders_db()
+
+    request = HTTPXRequest(
+        connect_timeout=15.0,
+        read_timeout=30.0,
+        write_timeout=30.0,
+        pool_timeout=30.0,
+    )
+    app = (
+        Application.builder()
+        .token(config.BOT_TOKEN)
+        .request(request)
+        .build()
+    )
     app.add_handler(CommandHandler("pomoc", cmd_pomoc))
+    app.add_handler(CommandHandler("biljeske", cmd_biljeske))
+    app.add_handler(CommandHandler("podsjeti", cmd_podsjeti))
+    app.add_handler(CommandHandler("email", cmd_email))
     app.add_handler(CommandHandler("sedmica", cmd_sedmica))
     app.add_handler(CommandHandler("notion", cmd_notion))
     app.add_handler(CommandHandler("mjeseci", cmd_mjeseci))
     app.add_handler(CommandHandler("fokus", cmd_fokus))
     app.add_handler(CommandHandler("nadji", cmd_nadji))
     app.add_handler(CommandHandler("obrisi", cmd_obrisi))
+    app.add_handler(CommandHandler("ispravi", cmd_ispravi))
     app.add_handler(CommandHandler("zadnje", cmd_zadnje))
     app.add_handler(CommandHandler("danas", cmd_danas))
     app.add_handler(CommandHandler("ocisti_downloads", cmd_ocisti_downloads))
@@ -585,8 +773,14 @@ def main():
     if app.job_queue and config.ALLOWED_USER_ID:
         app.job_queue.run_daily(
             job_morning_digest,
-            time=time(hour=8, minute=0),
+            time=time(hour=8, minute=0, tzinfo=TZ),
             name="morning_digest",
+        )
+        app.job_queue.run_repeating(
+            job_check_reminders,
+            interval=30,
+            first=10,
+            name="check_reminders",
         )
 
     print("Telegram bot radi...")

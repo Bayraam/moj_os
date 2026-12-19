@@ -1,10 +1,126 @@
+from datetime import datetime, timedelta
 import logging
 import re
 import threading
+from zoneinfo import ZoneInfo
 from core import db
 from modules.downloads_cleaner import clean_downloads
 from modules.exporter import export_data
 from modules.notion_sync import append_notion_entry, is_notion_configured
+from modules.reminders import add_reminder
+
+TZ = ZoneInfo("Europe/Sarajevo")
+
+_UNITS = {
+    "nula": 0, "jedan": 1, "jedna": 1, "jedno": 1,
+    "dva": 2, "dvije": 2, "tri": 3, "cetiri": 4, "četiri": 4,
+    "pet": 5, "sest": 6, "šest": 6, "sedam": 7, "osam": 8, "devet": 9,
+    "deset": 10, "jedanaest": 11, "dvanaest": 12, "trinaest": 13,
+    "cetrnaest": 14, "četrnaest": 14, "petnaest": 15, "sesnaest": 16,
+    "šesnaest": 16, "sedamnaest": 17, "osamnaest": 18, "devetnaest": 19,
+}
+
+_TENS = {
+    "dvadeset": 20, "trideset": 30, "cetrdeset": 40, "četrdeset": 40,
+    "pedeset": 50, "sezdeset": 60, "šezdeset": 60, "sedamdeset": 70,
+    "osamdeset": 80, "devedeset": 90,
+}
+
+_SCALES = {
+    "sto": 100, "stotina": 100, "stotine": 100,
+    "hiljada": 1_000, "hiljade": 1_000, "tisuca": 1_000, "tisuća": 1_000,
+    "milion": 1_000_000, "miliona": 1_000_000, "milijun": 1_000_000,
+}
+
+
+def words_to_number_phrase(text: str) -> str:
+    tokens = re.findall(r"[A-Za-zčćžšđČĆŽŠĐ]+|[^\sA-Za-zčćžšđČĆŽŠĐ]+", text)
+    out: list[str] = []
+    current = 0
+    total = 0
+    in_num = False
+
+    def flush() -> None:
+        nonlocal current, total, in_num
+        if in_num:
+            out.append(str(total + current))
+            current = 0
+            total = 0
+            in_num = False
+
+    for tok in tokens:
+        low = tok.lower()
+        if low in _UNITS:
+            current += _UNITS[low]
+            in_num = True
+        elif low in _TENS:
+            current += _TENS[low]
+            in_num = True
+        elif low in _SCALES:
+            scale = _SCALES[low]
+            in_num = True
+            if scale == 100:
+                current = (current or 1) * 100
+            else:
+                total += (current or 1) * scale
+                current = 0
+        else:
+            if tok.strip():
+                flush()
+            out.append(tok)
+
+    flush()
+    return re.sub(r"\s+", " ", " ".join(out)).strip()
+
+
+def parse_reminder_text(raw: str, tz_name: str = "Europe/Sarajevo") -> tuple[datetime | None, str]:
+    tz = ZoneInfo(tz_name)
+    now = datetime.now(tz)
+    text = words_to_number_phrase(raw.strip())
+
+    m_rel = re.search(r"\bza\s+(\d+)\s*(min|minuta|minute|m|sat|sata|sati|h)\b", text, re.I)
+    if m_rel:
+        qty = int(m_rel.group(1))
+        unit = m_rel.group(2).lower()
+        delta = timedelta(minutes=qty) if unit.startswith("m") else timedelta(hours=qty)
+        due = now + delta
+        task = (text[:m_rel.start()] + text[m_rel.end():]).strip(" .,-")
+        return due, task or raw.strip()
+
+    m_tom = re.search(r"\bsutra\s+u\s+(\d{1,2})(?::(\d{2}))?(?:\s*(?:sat|sata|sati|h))?\b", text, re.I)
+    if m_tom:
+        hour = int(m_tom.group(1))
+        minute = int(m_tom.group(2) or 0)
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            due = (now + timedelta(days=1)).replace(hour=hour, minute=minute, second=0, microsecond=0)
+            task = (text[:m_tom.start()] + text[m_tom.end():]).strip(" .,-")
+            return due, task or raw.strip()
+
+    m_tod = re.search(r"\b(?:danas\s+)?u\s+(\d{1,2})(?::(\d{2}))?(?:\s*(?:sat|sata|sati|h))?\b", text, re.I)
+    if m_tod:
+        hour = int(m_tod.group(1))
+        minute = int(m_tod.group(2) or 0)
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            due = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+            if due <= now:
+                due += timedelta(days=1)
+            task = (text[:m_tod.start()] + text[m_tod.end():]).strip(" .,-")
+            return due, task or raw.strip()
+
+    return None, raw.strip()
+
+
+def _try_schedule_natural_reminder(text: str) -> str | None:
+    m = re.match(r"^(?:podsjeti|podjesti)\s+me\s+(.+)$", text.strip(), flags=re.IGNORECASE)
+    if not m:
+        return None
+    rest = m.group(1).strip()
+    due_at, task_text = parse_reminder_text(rest, tz_name="Europe/Sarajevo")
+    if not due_at:
+        return None
+    task_text = re.sub(r"^(?:da\s+)", "", task_text.strip(), flags=re.IGNORECASE) or rest
+    rid = add_reminder(task_text, due_at)
+    return f"Podsjetnik #{rid} zakazan za {due_at.strftime('%Y-%m-%d %H:%M')}: {task_text}"
 
 
 def _sync_note_to_notion(text: str, created_at: str | None = None):
@@ -44,13 +160,12 @@ def _clean_item(item: str) -> str:
 
 
 def _try_parse_expense(text: str):
-    cleaned = text.strip()
+    cleaned = words_to_number_phrase(text.strip())
     lower = cleaned.lower()
 
     amount_tok = r"(?P<amount>\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)"
     curr_tok = r"(?:km|bam|eur|€|\$|maraka|marke|marka|damaraka)"
 
-    # 1. "Danas sam potrošio 20.000 maraka na auto", "10 km na kiflu", "dao 5 eura za kafu"
     m = re.search(
         rf"(?:^|\b)(?:danas\s+sam\s+|ju[cč]er\s+sam\s+)?(?:potro[sš]io|dao|platio|izdvojio)?\s*"
         rf"{amount_tok}\s*{curr_tok}\s+"
@@ -60,10 +175,10 @@ def _try_parse_expense(text: str):
     )
     if m:
         item = _clean_item(m.group("item"))
-        if item:
-            return item, _parse_amount(m.group("amount"))
+        amount = _parse_amount(m.group("amount"))
+        if item and amount > 0:
+            return item, amount
 
-    # 2. "kifla 10 km", "auto 20.000 km", "kafa 3.5 eur"
     m = re.search(
         rf"^(?:tro[sš]ak\s+)?(?P<item>.+?)\s+{amount_tok}\s*{curr_tok}$",
         cleaned,
@@ -71,10 +186,10 @@ def _try_parse_expense(text: str):
     )
     if m:
         item = _clean_item(m.group("item"))
-        if item:
-            return item, _parse_amount(m.group("amount"))
+        amount = _parse_amount(m.group("amount"))
+        if item and amount > 0:
+            return item, amount
 
-    # 3. Eksplicitno "trosak <stavka> <iznos>"
     if lower.startswith(("trosak ", "trošak ")):
         m = re.search(
             rf"^(?:tro[sš]ak)\s+(?P<item>.+?)\s+{amount_tok}$",
@@ -83,8 +198,9 @@ def _try_parse_expense(text: str):
         )
         if m:
             item = _clean_item(m.group("item"))
-            if item:
-                return item, _parse_amount(m.group("amount"))
+            amount = _parse_amount(m.group("amount"))
+            if item and amount > 0:
+                return item, amount
 
     return None
 
@@ -96,7 +212,6 @@ def process_input(text: str, created_at: str | None = None) -> str:
 
     lower = clean.lower()
 
-    # Podrška za "." prefiks na početku poruke (npr. .danas, .troskovi, .biljeske, .undo, .nadji)
     if lower.startswith(".") and not lower.startswith(".."):
         cmd = lower[1:].strip()
 
@@ -253,6 +368,10 @@ def process_input(text: str, created_at: str | None = None) -> str:
             item, amount = expense
             db.add_expense(item, amount, created_at)
             return f"Trosak upisan: {item} - {amount:.2f} KM"
+
+    reminder_reply = _try_schedule_natural_reminder(clean)
+    if reminder_reply:
+        return reminder_reply
 
     task_triggers = ("!", "podsjeti", "sutra", "zovi", "kupi", "plati", "uradi")
     if clean.startswith("!") or lower.startswith(task_triggers):

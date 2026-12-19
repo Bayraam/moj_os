@@ -18,3 +18,4 @@ data/exports/
 data/tmp_voice/
 *.ogg
 *.wav
+hf_cache/

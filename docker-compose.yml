@@ -5,6 +5,10 @@ services:
     restart: unless-stopped
     env_file:
       - ./.env
+    environment:
+      - WHISPER_MODEL=small
+      - HF_HOME=/root/.cache/huggingface
     volumes:
       - ./data:/app/data
       - ./backups:/app/backups
+      - ./hf_cache:/root/.cache/huggingface

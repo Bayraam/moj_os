@@ -74,6 +74,22 @@ def get_month_expenses(month_prefix: str | None = None):
         return rows, total
 
 
+def get_monthly_stats(limit: int = 6):
+    with get_conn() as conn:
+        return conn.execute(
+            """
+            SELECT substr(created_at, 1, 7) AS month,
+                   COUNT(*) AS count,
+                   COALESCE(SUM(amount), 0) AS total
+            FROM expenses
+            GROUP BY month
+            ORDER BY month DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+
+
 def get_day_expenses(day_prefix: str | None = None):
     prefix = day_prefix or datetime.now().strftime("%Y-%m-%d")
     with get_conn() as conn:

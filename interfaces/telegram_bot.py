@@ -77,6 +77,51 @@ async def _reply_ocisti_downloads(update: Update, args: list[str]):
     await update.message.reply_text("\n".join(lines))
 
 
+async def _reply_gotovo(update: Update, args: list[str]):
+    if not update.message:
+        return
+
+    if not args or not args[0].isdigit():
+        await update.message.reply_text("Upotreba: .gotovo <id>")
+        return
+
+    task_id = int(args[0])
+    if db.complete_task(task_id):
+        await update.message.reply_text(f"Obaveza #{task_id} označena kao završena.")
+    else:
+        await update.message.reply_text(f"Nema otvorene obaveze pod brojem #{task_id}.")
+
+
+async def _reply_stat(update: Update, args: list[str]):
+    if not update.message:
+        return
+
+    if args and re.fullmatch(r"\d{4}-\d{2}", args[0]):
+        month = args[0]
+        rows, total = db.get_month_expenses(month)
+        if not rows:
+            await update.message.reply_text(f"Nema troškova za {month}.")
+            return
+        lines = [f"Troškovi za {month} ({total:.2f} KM):"]
+        for r in rows[:15]:
+            lines.append(f"- {r['item']} ({r['amount']:.2f} KM)")
+        if len(rows) > 15:
+            lines.append(f"... i još {len(rows) - 15} stavki.")
+        await update.message.reply_text("\n".join(lines))
+        return
+
+    stats = db.get_monthly_stats(limit=6)
+    if not stats:
+        await update.message.reply_text("Nema zabilježenih troškova.")
+        return
+
+    lines = ["Statistika po mjesecima:"]
+    for row in stats:
+        lines.append(f"- {row['month']}: {row['total']:.2f} KM ({row['count']} stavki)")
+    lines.append("\nDetalji mjeseca: .stat YYYY-MM")
+    await update.message.reply_text("\n".join(lines))
+
+
 async def cmd_danas(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_allowed(update) or not update.message:
         return
@@ -87,6 +132,18 @@ async def cmd_ocisti_downloads(update: Update, context: ContextTypes.DEFAULT_TYP
     if not is_allowed(update) or not update.message:
         return
     await _reply_ocisti_downloads(update, context.args or [])
+
+
+async def cmd_gotovo(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_allowed(update) or not update.message:
+        return
+    await _reply_gotovo(update, context.args or [])
+
+
+async def cmd_stat(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_allowed(update) or not update.message:
+        return
+    await _reply_stat(update, context.args or [])
 
 
 async def on_dot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -102,6 +159,12 @@ async def on_dot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if cmd == ".ocisti_downloads":
         await _reply_ocisti_downloads(update, args)
+        return
+    if cmd == ".gotovo":
+        await _reply_gotovo(update, args)
+        return
+    if cmd == ".stat":
+        await _reply_stat(update, args)
         return
 
     sent_at = update.message.date.astimezone().strftime("%Y-%m-%d %H:%M")
@@ -162,6 +225,8 @@ def main():
     app = Application.builder().token(config.BOT_TOKEN).build()
     app.add_handler(CommandHandler("danas", cmd_danas))
     app.add_handler(CommandHandler("ocisti_downloads", cmd_ocisti_downloads))
+    app.add_handler(CommandHandler("gotovo", cmd_gotovo))
+    app.add_handler(CommandHandler("stat", cmd_stat))
     app.add_handler(MessageHandler(filters.TEXT & filters.Regex(re.compile(r"^\.")), on_dot_command))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_message))
     app.add_handler(MessageHandler(filters.VOICE, on_voice))

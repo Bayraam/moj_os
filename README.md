@@ -1,4 +1,3 @@
-
 ```markdown
 # moj_os
 

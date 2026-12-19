@@ -1,3 +1,4 @@
+from datetime import time
 import logging
 import re
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -72,6 +73,8 @@ async def _reply_pomoc(update: Update):
         "Tiki komande:",
         "- .danas — obaveze, današnji troškovi, bilješke i mjesečni zbir",
         "- .sedmica — pregled zadnjih 7 dana, kategorije, tagovi i status izvoza",
+        "- .mjeseci [YYYY-MM] — poređenje potrošnje sa prethodnim mjesecom",
+        "- .fokus [cilj1 | cilj2 | cilj3] ili .fokus gotovo <1-3> — dnevni fokus",
         "- .zadnje — zadnje bilješke i otvorene obaveze sa ID-ovima",
         "- .nadji <pojam> — pretraga obaveza, bilješki i troškova",
         "- .gotovo <id> — označi obavezu kao završenu",
@@ -79,7 +82,7 @@ async def _reply_pomoc(update: Update):
         "- .stat [YYYY-MM] — statistika po mjesecima ili detalji mjeseca",
         "- .ocisti_downloads [apply] — dry-run ili premještanje fajlova",
         "- .pomoc — ovaj pregled",
-        "\nRezervne / komande: /danas, /sedmica, /zadnje, /nadji, /gotovo, /obrisi, /stat, /ocisti_downloads, /pomoc",
+        "\nRezervne / komande: /danas, /sedmica, /mjeseci, /fokus, /zadnje, /nadji, /gotovo, /obrisi, /stat, /ocisti_downloads, /pomoc",
         "Običan tekst ili glasovna poruka ide direktno u parser.",
     ]
     await update.message.reply_text("\n".join(lines))
@@ -96,6 +99,39 @@ async def _reply_sedmica(update: Update, args: list[str]):
     digest = extensions.weekly_digest(days=days)
     exp_status = extensions.exports_status()
     await update.message.reply_text(f"{digest}\n- {exp_status}")
+
+
+async def _reply_mjeseci(update: Update, args: list[str]):
+    if not update.message:
+        return
+
+    month = args[0] if args and re.fullmatch(r"\d{4}-\d{2}", args[0]) else None
+    await update.message.reply_text(extensions.month_comparison(month))
+
+
+async def _reply_fokus(update: Update, args: list[str]):
+    if not update.message:
+        return
+
+    if not args:
+        await update.message.reply_text(extensions.format_focus_text())
+        return
+
+    if args[0].lower() == "gotovo" and len(args) > 1 and args[1].isdigit():
+        done_goal = extensions.complete_focus_goal(int(args[1]))
+        if done_goal:
+            await update.message.reply_text(f"Završen fokus: {done_goal}")
+        else:
+            await update.message.reply_text("Nema fokus cilja pod tim rednim brojem.")
+        return
+
+    raw = " ".join(args)
+    goals = [part.strip() for part in re.split(r"[|;]", raw) if part.strip()]
+    saved = extensions.set_focus_goals(goals)
+    if not saved:
+        await update.message.reply_text("Upotreba: .fokus cilj1 | cilj2 | cilj3")
+        return
+    await update.message.reply_text("Sačuvan fokus:\n" + "\n".join(f"- {g}" for g in saved))
 
 
 async def _reply_nadji(update: Update, args: list[str]):
@@ -292,6 +328,18 @@ async def cmd_sedmica(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await _reply_sedmica(update, context.args or [])
 
 
+async def cmd_mjeseci(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_allowed(update) or not update.message:
+        return
+    await _reply_mjeseci(update, context.args or [])
+
+
+async def cmd_fokus(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_allowed(update) or not update.message:
+        return
+    await _reply_fokus(update, context.args or [])
+
+
 async def cmd_nadji(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_allowed(update) or not update.message:
         return
@@ -334,6 +382,15 @@ async def cmd_stat(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await _reply_stat(update, context.args or [])
 
 
+async def job_morning_digest(context: ContextTypes.DEFAULT_TYPE):
+    if not config.ALLOWED_USER_ID:
+        return
+    await context.bot.send_message(
+        chat_id=int(config.ALLOWED_USER_ID),
+        text=extensions.morning_digest_text(),
+    )
+
+
 async def on_dot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_allowed(update) or not update.message or not update.message.text:
         return
@@ -347,6 +404,12 @@ async def on_dot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if cmd == ".sedmica":
         await _reply_sedmica(update, args)
+        return
+    if cmd == ".mjeseci":
+        await _reply_mjeseci(update, args)
+        return
+    if cmd == ".fokus":
+        await _reply_fokus(update, args)
         return
     if cmd == ".nadji":
         await _reply_nadji(update, args)
@@ -455,9 +518,12 @@ def main():
         raise SystemExit("Upisi BOT_TOKEN u .env fajl!")
 
     db.init_db()
+    extensions.init_extensions_tables()
     app = Application.builder().token(config.BOT_TOKEN).build()
     app.add_handler(CommandHandler("pomoc", cmd_pomoc))
     app.add_handler(CommandHandler("sedmica", cmd_sedmica))
+    app.add_handler(CommandHandler("mjeseci", cmd_mjeseci))
+    app.add_handler(CommandHandler("fokus", cmd_fokus))
     app.add_handler(CommandHandler("nadji", cmd_nadji))
     app.add_handler(CommandHandler("obrisi", cmd_obrisi))
     app.add_handler(CommandHandler("zadnje", cmd_zadnje))
@@ -470,6 +536,13 @@ def main():
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_message))
     app.add_handler(MessageHandler(filters.VOICE, on_voice))
     app.add_error_handler(on_error)
+
+    if app.job_queue and config.ALLOWED_USER_ID:
+        app.job_queue.run_daily(
+            job_morning_digest,
+            time=time(hour=8, minute=0),
+            name="morning_digest",
+        )
 
     print("Telegram bot radi...")
     app.run_polling()

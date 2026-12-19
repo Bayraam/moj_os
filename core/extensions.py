@@ -149,6 +149,66 @@ def set_focus_goals(goals: list[str], day_key: str | None = None) -> list[str]:
     return trimmed
 
 
+def get_focus_goals(day_key: str | None = None):
+    init_extensions_tables()
+    day = day_key or datetime.now().strftime("%Y-%m-%d")
+    with get_conn() as conn:
+        return conn.execute(
+            "SELECT id, goal_text, done FROM focus_goals WHERE day_key = ? ORDER BY id ASC",
+            (day,),
+        ).fetchall()
+
+
+def complete_focus_goal(index: int, day_key: str | None = None) -> str | None:
+    goals = get_focus_goals(day_key)
+    if index < 1 or index > len(goals):
+        return None
+    target = goals[index - 1]
+    with get_conn() as conn:
+        conn.execute("UPDATE focus_goals SET done = 1 WHERE id = ?", (target["id"],))
+    return target["goal_text"]
+
+
+def format_focus_text(day_key: str | None = None) -> str:
+    goals = get_focus_goals(day_key)
+    if not goals:
+        return "Fokus za danas nije postavljen. Koristi: .fokus cilj1 | cilj2 | cilj3"
+    lines = ["Fokus za danas:"]
+    for i, g in enumerate(goals, start=1):
+        mark = "[x]" if g["done"] else "[ ]"
+        lines.append(f"{i}. {mark} {g['goal_text']}")
+    return "\n".join(lines)
+
+
+def month_comparison(current_month: str | None = None) -> str:
+    cur = current_month or datetime.now().strftime("%Y-%m")
+    year, month = map(int, cur.split("-"))
+    if month == 1:
+        prev = f"{year - 1}-12"
+    else:
+        prev = f"{year}-{month - 1:02d}"
+
+    with get_conn() as conn:
+        cur_total = conn.execute(
+            "SELECT COALESCE(SUM(amount), 0) AS total FROM expenses WHERE created_at LIKE ?",
+            (f"{cur}%",),
+        ).fetchone()["total"]
+        prev_total = conn.execute(
+            "SELECT COALESCE(SUM(amount), 0) AS total FROM expenses WHERE created_at LIKE ?",
+            (f"{prev}%",),
+        ).fetchone()["total"]
+
+    diff = cur_total - prev_total
+    sign = "+" if diff >= 0 else ""
+    pct = f" ({(diff / prev_total) * 100:+.1f}%)" if prev_total > 0 else ""
+    return (
+        f"Poređenje mjeseci:\n"
+        f"- {cur}: {cur_total:.2f} KM\n"
+        f"- {prev}: {prev_total:.2f} KM\n"
+        f"- Razlika: {sign}{diff:.2f} KM{pct}"
+    )
+
+
 def weekly_digest(days: int = 7) -> str:
     since = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d 00:00")
     with get_conn() as conn:
@@ -187,6 +247,20 @@ def weekly_digest(days: int = 7) -> str:
     if tags:
         top_tags = ", ".join(f"#{k} ({v})" for k, v in sorted(tags.items(), key=lambda x: -x[1])[:5])
         lines.append(f"- Tagovi: {top_tags}")
+    return "\n".join(lines)
+
+
+def morning_digest_text() -> str:
+    with get_conn() as conn:
+        tasks = conn.execute(
+            "SELECT id, text FROM tasks WHERE done = 0 ORDER BY id ASC LIMIT 5"
+        ).fetchall()
+    lines = ["Jutarnji digest:", format_focus_text()]
+    if tasks:
+        lines.append("\nOtvorene obaveze:")
+        for t in tasks:
+            lines.append(f"- #{t['id']} {t['text']}")
+    lines.append("\n" + weekly_digest(7))
     return "\n".join(lines)
 
 

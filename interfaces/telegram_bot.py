@@ -1,8 +1,8 @@
 import asyncio
 from datetime import datetime, time
 import logging
-import os
 import re
+import sqlite3
 from zoneinfo import ZoneInfo
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import TimedOut
@@ -18,6 +18,14 @@ from telegram.request import HTTPXRequest
 from core import config, db, extensions
 from core.config import BASE_DIR
 from core.parser import parse_reminder_text, process_input
+from modules.delete_picker import (
+    cancel_session,
+    create_session,
+    delete_selected,
+    render_picker,
+    set_filter,
+    toggle_item,
+)
 from modules.downloads_cleaner import clean_downloads
 from modules.email_digest import fetch_important_emails_summary, is_email_configured
 from modules.notion_sync import append_notion_entry, is_notion_configured
@@ -34,6 +42,37 @@ logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=logging.INFO,
 )
+
+
+def _get_db_path() -> str:
+    db_path = getattr(config, "DB_PATH", None)
+    if db_path:
+        return str(db_path)
+    return str(BASE_DIR / "data" / "tiki.db")
+
+
+def _delete_reminder_by_id(reminder_id: int) -> bool:
+    conn = sqlite3.connect(_get_db_path())
+    try:
+        with conn:
+            cur = conn.execute("DELETE FROM reminders WHERE id = ?", (reminder_id,))
+            return cur.rowcount > 0
+    except sqlite3.Error:
+        return False
+    finally:
+        conn.close()
+
+
+def _normalize_voice_reminder(transcript: str) -> str | None:
+    cleaned = re.sub(r"\s+", " ", transcript.strip())
+    match = re.match(
+        r"^(?:\.?(?:podjeti|podsjeti|podsjetnik)(?:\s+me)?)\s+(.+)$",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    if not match:
+        return None
+    return match.group(1).strip()
 
 
 def is_allowed(update: Update) -> bool:
@@ -76,6 +115,9 @@ def _normalize_delete_kind(raw_kind: str) -> str:
         "troška": "trosak",
         "troskove": "trosak",
         "troškove": "trosak",
+        "podsjetnik": "podsjetnik",
+        "podsjetnici": "podsjetnik",
+        "reminder": "podsjetnik",
     }
     return mapping.get(k, k)
 
@@ -95,7 +137,7 @@ async def _reply_pomoc(update: Update):
         "- .zadnje — zadnje bilješke i otvorene obaveze sa ID-ovima",
         "- .nadji <pojam> — pretraga obaveza, bilješki i troškova",
         "- .gotovo <id> — označi obavezu kao završenu",
-        "- .obrisi <biljeska|obaveza|trosak> <id> — obriši konkretan unos",
+        "- .obrisi [podsjetnik|biljeska|obaveza|trosak] <id> — picker ili direktno brisanje",
         "- .ispravi <tekst> — ispravi zadnju glasovnu bilješku i ponovo parsiraj",
         "- .podsjeti [vrijeme + tekst] — lista ili zakazivanje notifikacije",
         "- .email — sažetak najbitnijih nepročitanih emailova",
@@ -281,20 +323,72 @@ async def _reply_nadji(update: Update, args: list[str]):
 
 
 async def _reply_obrisi(update: Update, args: list[str]):
-    if not update.message:
+    if not update.message or not update.effective_user:
+        return
+
+    if not args:
+        sid = create_session(update.effective_user.id, _get_db_path())
+        text, kb = render_picker(sid, update.effective_user.id)
+        await update.message.reply_text(text, reply_markup=kb, parse_mode="Markdown")
         return
 
     if len(args) < 2 or not args[1].isdigit():
-        await update.message.reply_text("Upotreba: .obrisi <biljeska|obaveza|trosak> <id>")
+        await update.message.reply_text(
+            "Upotreba: .obrisi ili .obrisi <podsjetnik|biljeska|obaveza|trosak> <id>"
+        )
         return
 
     kind = _normalize_delete_kind(args[0])
     entry_id = int(args[1])
+
+    if kind == "podsjetnik":
+        ok = _delete_reminder_by_id(entry_id)
+        await update.message.reply_text(
+            f"Obrisan podsjetnik #{entry_id}."
+            if ok
+            else f"Nije pronađen unos (podsjetnik #{entry_id})."
+        )
+        return
+
     result = db.delete_entry(kind, entry_id)
     if result:
         await update.message.reply_text(result)
     else:
         await update.message.reply_text(f"Nije pronađen unos ({kind} #{entry_id}).")
+
+
+async def on_delete_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if not query or not query.data or not is_allowed(update):
+        return
+
+    await query.answer()
+    user_id = query.from_user.id
+    parts = query.data.split(":")
+    if len(parts) < 3 or parts[0] != "del":
+        return
+
+    action, sid = parts[1], parts[2]
+
+    if action == "t" and len(parts) == 5:
+        toggle_item(sid, user_id, parts[3], int(parts[4]))
+        text, kb = render_picker(sid, user_id)
+        await query.edit_message_text(text, reply_markup=kb, parse_mode="Markdown")
+    elif action == "f" and len(parts) == 4:
+        set_filter(sid, user_id, parts[3])
+        text, kb = render_picker(sid, user_id)
+        await query.edit_message_text(text, reply_markup=kb, parse_mode="Markdown")
+    elif action == "c":
+        count, labels = delete_selected(sid, user_id)
+        msg = (
+            f"Obrisano ({count}):\n" + "\n".join(labels)
+            if count
+            else "Nema označenih stavki za brisanje."
+        )
+        await query.edit_message_text(msg)
+    elif action == "x":
+        cancel_session(sid, user_id)
+        await query.edit_message_text("Brisanje otkazano.")
 
 
 async def _reply_ispravi(
@@ -680,6 +774,16 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Nisam uspio prepoznati govor.")
         return
 
+    reminder_raw = _normalize_voice_reminder(transcript)
+    if reminder_raw:
+        due_at, task_text = parse_reminder_text(reminder_raw, tz_name="Europe/Sarajevo")
+        if due_at:
+            rid = add_reminder(task_text, due_at)
+            await update.message.reply_text(
+                f"Čuo sam: {transcript}\n\nPodsjetnik #{rid} zakazan za {due_at.strftime('%Y-%m-%d %H:%M')}: {task_text}"
+            )
+            return
+
     sent_at = update.message.date.astimezone(TZ).strftime("%Y-%m-%d %H:%M")
     reply = process_input(transcript, created_at=sent_at)
     tags = extensions.extract_tags(transcript)
@@ -764,6 +868,7 @@ def main():
     app.add_handler(CommandHandler("ocisti_downloads", cmd_ocisti_downloads))
     app.add_handler(CommandHandler("gotovo", cmd_gotovo))
     app.add_handler(CommandHandler("stat", cmd_stat))
+    app.add_handler(CallbackQueryHandler(on_delete_callback, pattern=r"^del:"))
     app.add_handler(CallbackQueryHandler(on_callback, pattern=r"^(reclass:|undo:last$)"))
     app.add_handler(MessageHandler(filters.TEXT & filters.Regex(re.compile(r"^\.")), on_dot_command))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_message))

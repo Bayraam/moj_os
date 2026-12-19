@@ -1,3 +1,4 @@
+import re
 import sqlite3
 from datetime import datetime
 from core.config import DB_PATH
@@ -35,6 +36,14 @@ def init_db():
                 created_at TEXT NOT NULL
             )
         """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS activity_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind TEXT NOT NULL,
+                ref_id INTEGER NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        """)
 
 
 def add_task(text: str, created_at: str | None = None) -> int:
@@ -44,7 +53,12 @@ def add_task(text: str, created_at: str | None = None) -> int:
             "INSERT INTO tasks (text, created_at) VALUES (?, ?)",
             (text, ts),
         )
-        return cur.lastrowid
+        task_id = cur.lastrowid
+        conn.execute(
+            "INSERT INTO activity_log (kind, ref_id, created_at) VALUES (?, ?, ?)",
+            ("task", task_id, datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+        )
+        return task_id
 
 
 def get_open_tasks():
@@ -57,9 +71,13 @@ def get_open_tasks():
 def add_expense(item: str, amount: float, created_at: str | None = None):
     ts = created_at or datetime.now().strftime("%Y-%m-%d %H:%M")
     with get_conn() as conn:
-        conn.execute(
+        cur = conn.execute(
             "INSERT INTO expenses (item, amount, created_at) VALUES (?, ?, ?)",
             (item, amount, ts),
+        )
+        conn.execute(
+            "INSERT INTO activity_log (kind, ref_id, created_at) VALUES (?, ?, ?)",
+            ("expense", cur.lastrowid, datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
         )
 
 
@@ -113,9 +131,13 @@ def get_day_notes(day_prefix: str | None = None, limit: int = 5):
 def add_note(text: str, created_at: str | None = None):
     ts = created_at or datetime.now().strftime("%Y-%m-%d %H:%M")
     with get_conn() as conn:
-        conn.execute(
+        cur = conn.execute(
             "INSERT INTO notes (text, created_at) VALUES (?, ?)",
             (text, ts),
+        )
+        conn.execute(
+            "INSERT INTO activity_log (kind, ref_id, created_at) VALUES (?, ?, ?)",
+            ("note", cur.lastrowid, datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
         )
 
 
@@ -138,6 +160,44 @@ def get_recent_notes(limit: int = 5):
 
 def undo_last_entry():
     with get_conn() as conn:
+        logs = conn.execute(
+            "SELECT id, kind, ref_id FROM activity_log ORDER BY id DESC"
+        ).fetchall()
+
+        for entry in logs:
+            kind = entry["kind"]
+            ref_id = entry["ref_id"]
+
+            if kind == "expense":
+                row = conn.execute(
+                    "SELECT id, item, amount FROM expenses WHERE id = ?",
+                    (ref_id,),
+                ).fetchone()
+                if row:
+                    conn.execute("DELETE FROM expenses WHERE id = ?", (ref_id,))
+                    conn.execute("DELETE FROM activity_log WHERE id = ?", (entry["id"],))
+                    return f"Obrisan zadnji trosak: {row['item']} - {row['amount']:.2f} KM"
+
+            elif kind == "note":
+                row = conn.execute(
+                    "SELECT id, text FROM notes WHERE id = ?",
+                    (ref_id,),
+                ).fetchone()
+                if row:
+                    conn.execute("DELETE FROM notes WHERE id = ?", (ref_id,))
+                    conn.execute("DELETE FROM activity_log WHERE id = ?", (entry["id"],))
+                    return f"Obrisana zadnja biljeska: {row['text']}"
+
+            elif kind == "task":
+                row = conn.execute(
+                    "SELECT id, text FROM tasks WHERE id = ? AND done = 0",
+                    (ref_id,),
+                ).fetchone()
+                if row:
+                    conn.execute("DELETE FROM tasks WHERE id = ?", (ref_id,))
+                    conn.execute("DELETE FROM activity_log WHERE id = ?", (entry["id"],))
+                    return f"Obrisana zadnja obaveza #{row['id']}: {row['text']}"
+
         expense = conn.execute(
             "SELECT id, item, amount, created_at FROM expenses ORDER BY id DESC LIMIT 1"
         ).fetchone()
@@ -159,7 +219,6 @@ def undo_last_entry():
         if not candidates:
             return None
 
-        # Napomena: created_at je u formatu YYYY-MM-DD HH:MM, pa unosi u istoj minuti mogu imati isti timestamp.
         _, _, kind, row = max(candidates, key=lambda c: (c[0], c[1]))
 
         if kind == "expense":
@@ -170,6 +229,78 @@ def undo_last_entry():
             return f"Obrisana zadnja biljeska: {row['text']}"
         conn.execute("DELETE FROM tasks WHERE id = ?", (row["id"],))
         return f"Obrisana zadnja obaveza #{row['id']}: {row['text']}"
+
+
+def _extract_amount(text: str) -> float | None:
+    match = re.search(r"(\d+(?:[.,]\d{1,2})?)", text)
+    if not match:
+        return None
+    return float(match.group(1).replace(",", "."))
+
+
+def reclassify_last_entry(target_kind: str, fallback_text: str | None = None) -> str:
+    target = target_kind.strip().lower()
+    if target not in {"note", "expense", "task"}:
+        return "Nepoznata kategorija."
+
+    with get_conn() as conn:
+        last_log = conn.execute(
+            "SELECT id, kind, ref_id FROM activity_log ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+
+        text = fallback_text or ""
+        created_at = datetime.now().strftime("%Y-%m-%d %H:%M")
+        amount = None
+
+        if last_log:
+            kind = last_log["kind"]
+            ref_id = last_log["ref_id"]
+
+            if kind == target:
+                return "Već je u toj kategoriji."
+
+            if kind == "note":
+                row = conn.execute("SELECT text, created_at FROM notes WHERE id = ?", (ref_id,)).fetchone()
+                if row:
+                    text = row["text"]
+                    created_at = row["created_at"]
+                    conn.execute("DELETE FROM notes WHERE id = ?", (ref_id,))
+            elif kind == "expense":
+                row = conn.execute("SELECT item, amount, created_at FROM expenses WHERE id = ?", (ref_id,)).fetchone()
+                if row:
+                    text = row["item"]
+                    amount = row["amount"]
+                    created_at = row["created_at"]
+                    conn.execute("DELETE FROM expenses WHERE id = ?", (ref_id,))
+            elif kind == "task":
+                row = conn.execute("SELECT text, created_at FROM tasks WHERE id = ?", (ref_id,)).fetchone()
+                if row:
+                    text = row["text"]
+                    created_at = row["created_at"]
+                    conn.execute("DELETE FROM tasks WHERE id = ?", (ref_id,))
+
+            conn.execute("DELETE FROM activity_log WHERE id = ?", (last_log["id"],))
+
+        if not text:
+            return "Nema zadnjeg unosa za prebacivanje."
+
+        now_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        if target == "note":
+            cur = conn.execute("INSERT INTO notes (text, created_at) VALUES (?, ?)", (text, created_at))
+            conn.execute("INSERT INTO activity_log (kind, ref_id, created_at) VALUES (?, ?, ?)", ("note", cur.lastrowid, now_ts))
+            return f"Prebačeno u bilješku: {text}"
+
+        if target == "task":
+            cur = conn.execute("INSERT INTO tasks (text, created_at) VALUES (?, ?)", (text, created_at))
+            conn.execute("INSERT INTO activity_log (kind, ref_id, created_at) VALUES (?, ?, ?)", ("task", cur.lastrowid, now_ts))
+            return f"Prebačeno u obavezu: {text}"
+
+        parsed_amount = amount if amount is not None else _extract_amount(text)
+        if parsed_amount is None:
+            parsed_amount = 0.0
+        cur = conn.execute("INSERT INTO expenses (item, amount, created_at) VALUES (?, ?, ?)", (text, parsed_amount, created_at))
+        conn.execute("INSERT INTO activity_log (kind, ref_id, created_at) VALUES (?, ?, ?)", ("expense", cur.lastrowid, now_ts))
+        return f"Prebačeno u trošak: {text} - {parsed_amount:.2f} KM"
 
 
 def search_entries(query: str, limit: int = 5):
@@ -207,6 +338,8 @@ def delete_entry(kind: str, entry_id: int) -> str | None:
         return None
 
     table, label_col = table_map[key]
+    kind_log = {"notes": "note", "tasks": "task", "expenses": "expense"}[table]
+
     with get_conn() as conn:
         row = conn.execute(
             f"SELECT id, {label_col} FROM {table} WHERE id = ?",
@@ -215,4 +348,8 @@ def delete_entry(kind: str, entry_id: int) -> str | None:
         if not row:
             return None
         conn.execute(f"DELETE FROM {table} WHERE id = ?", (entry_id,))
+        conn.execute(
+            "DELETE FROM activity_log WHERE kind = ? AND ref_id = ?",
+            (kind_log, entry_id),
+        )
     return f"Obrisano ({key} #{entry_id}): {row[label_col]}"

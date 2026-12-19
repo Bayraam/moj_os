@@ -1,7 +1,92 @@
+import logging
 import re
+import threading
 from core import db
 from modules.downloads_cleaner import clean_downloads
 from modules.exporter import export_data
+from modules.notion_sync import append_notion_entry, is_notion_configured
+
+
+def _sync_note_to_notion(text: str, created_at: str | None = None):
+    if not is_notion_configured():
+        return
+
+    def _worker():
+        try:
+            ok, msg = append_notion_entry("biljeska", text, created_at=created_at)
+            if not ok:
+                logging.warning("Notion sync biljeske nije uspio: %s", msg)
+        except Exception as exc:
+            logging.warning("Notion sync izuzetak: %s", exc)
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
+def _parse_amount(raw: str) -> float:
+    s = raw.strip().replace(" ", "")
+    if re.fullmatch(r"\d{1,3}(?:\.\d{3})+", s):
+        return float(s.replace(".", ""))
+    if re.fullmatch(r"\d{1,3}(?:\.\d{3})+,\d{1,2}", s):
+        return float(s.replace(".", "").replace(",", "."))
+    return float(s.replace(",", "."))
+
+
+def _clean_item(item: str) -> str:
+    cleaned = item.strip(" .,-")
+    cleaned = re.sub(
+        r"^(?:danas\s+sam\s+|ju[cč]er\s+sam\s+)?(?:potro[sš]io|dao|platio|izdvojio)\s+",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(r"\s+(?:danas|ju[cč]er|sino[cć])$", "", cleaned, flags=re.IGNORECASE)
+    return cleaned.strip(" .,-")
+
+
+def _try_parse_expense(text: str):
+    cleaned = text.strip()
+    lower = cleaned.lower()
+
+    amount_tok = r"(?P<amount>\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)"
+    curr_tok = r"(?:km|bam|eur|€|\$|maraka|marke|marka|damaraka)"
+
+    # 1. "Danas sam potrošio 20.000 maraka na auto", "10 km na kiflu", "dao 5 eura za kafu"
+    m = re.search(
+        rf"(?:^|\b)(?:danas\s+sam\s+|ju[cč]er\s+sam\s+)?(?:potro[sš]io|dao|platio|izdvojio)?\s*"
+        rf"{amount_tok}\s*{curr_tok}\s+"
+        rf"(?:na|za|za\s+jedan|za\s+jednu)?\s*(?P<item>.+)$",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    if m:
+        item = _clean_item(m.group("item"))
+        if item:
+            return item, _parse_amount(m.group("amount"))
+
+    # 2. "kifla 10 km", "auto 20.000 km", "kafa 3.5 eur"
+    m = re.search(
+        rf"^(?:tro[sš]ak\s+)?(?P<item>.+?)\s+{amount_tok}\s*{curr_tok}$",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    if m:
+        item = _clean_item(m.group("item"))
+        if item:
+            return item, _parse_amount(m.group("amount"))
+
+    # 3. Eksplicitno "trosak <stavka> <iznos>"
+    if lower.startswith(("trosak ", "trošak ")):
+        m = re.search(
+            rf"^(?:tro[sš]ak)\s+(?P<item>.+?)\s+{amount_tok}$",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+        if m:
+            item = _clean_item(m.group("item"))
+            if item:
+                return item, _parse_amount(m.group("amount"))
+
+    return None
 
 
 def process_input(text: str, created_at: str | None = None) -> str:
@@ -162,16 +247,10 @@ def process_input(text: str, created_at: str | None = None) -> str:
             return f"Obaveza #{task_id} oznacena kao zavrsena."
         return f"Obaveza #{task_id} nije pronadjena ili je vec zavrsena."
 
-    expense_match = re.match(
-        r"^(?:trosak|trošak)\s+(.*?)\s+(\d+(?:[.,]\d{1,2})?)$|^(.*?)\s+(\d+(?:[.,]\d{1,2})?)\s*(?:km|bam|eur|€|\$)$",
-        clean,
-        re.IGNORECASE,
-    )
-    if expense_match and not clean.startswith("!"):
-        item = (expense_match.group(1) or expense_match.group(3) or "").strip()
-        amount_raw = expense_match.group(2) or expense_match.group(4)
-        amount = float(amount_raw.replace(",", "."))
-        if item:
+    if not clean.startswith("!"):
+        expense = _try_parse_expense(clean)
+        if expense:
+            item, amount = expense
             db.add_expense(item, amount, created_at)
             return f"Trosak upisan: {item} - {amount:.2f} KM"
 
@@ -182,4 +261,5 @@ def process_input(text: str, created_at: str | None = None) -> str:
         return f"Obaveza #{tid}: {task_text}"
 
     db.add_note(clean, created_at)
+    _sync_note_to_notion(clean, created_at)
     return "Biljeska sacuvana."

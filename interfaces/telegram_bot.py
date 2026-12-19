@@ -14,6 +14,7 @@ from core import config, db, extensions
 from core.config import BASE_DIR
 from core.parser import process_input
 from modules.downloads_cleaner import clean_downloads
+from modules.notion_sync import append_notion_entry, is_notion_configured
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -73,6 +74,7 @@ async def _reply_pomoc(update: Update):
         "Tiki komande:",
         "- .danas — obaveze, današnji troškovi, bilješke i mjesečni zbir",
         "- .sedmica — pregled zadnjih 7 dana, kategorije, tagovi i status izvoza",
+        "- .notion [tekst] — pošalji bilješku u Notion (ili zadnju bilješku)",
         "- .mjeseci [YYYY-MM] — poređenje potrošnje sa prethodnim mjesecom",
         "- .fokus [cilj1 | cilj2 | cilj3] ili .fokus gotovo <1-3> — dnevni fokus",
         "- .zadnje — zadnje bilješke i otvorene obaveze sa ID-ovima",
@@ -82,8 +84,8 @@ async def _reply_pomoc(update: Update):
         "- .stat [YYYY-MM] — statistika po mjesecima ili detalji mjeseca",
         "- .ocisti_downloads [apply] — dry-run ili premještanje fajlova",
         "- .pomoc — ovaj pregled",
-        "\nRezervne / komande: /danas, /sedmica, /mjeseci, /fokus, /zadnje, /nadji, /gotovo, /obrisi, /stat, /ocisti_downloads, /pomoc",
-        "Običan tekst ili glasovna poruka ide direktno u parser.",
+        "\nRezervne / komande: /danas, /sedmica, /notion, /mjeseci, /fokus, /zadnje, /nadji, /gotovo, /obrisi, /stat, /ocisti_downloads, /pomoc",
+        "Bilješke se automatski šalju u Notion; običan tekst ili glasovna poruka ide u parser.",
     ]
     await update.message.reply_text("\n".join(lines))
 
@@ -99,6 +101,39 @@ async def _reply_sedmica(update: Update, args: list[str]):
     digest = extensions.weekly_digest(days=days)
     exp_status = extensions.exports_status()
     await update.message.reply_text(f"{digest}\n- {exp_status}")
+
+
+async def _reply_notion(update: Update, args: list[str]):
+    if not update.message:
+        return
+
+    if not is_notion_configured():
+        await update.message.reply_text(
+            "Notion nije konfigurisan u .env (NOTION_TOKEN / NOTION_PAGE_ID)."
+        )
+        return
+
+    custom_text = " ".join(args).strip()
+    if custom_text:
+        sent_at = update.message.date.astimezone().strftime("%Y-%m-%d %H:%M")
+        ok, msg = append_notion_entry("biljeska", custom_text, created_at=sent_at)
+        await update.message.reply_text(
+            "Bilješka poslana u Notion." if ok else f"Greška pri slanju u Notion: {msg}"
+        )
+        return
+
+    notes = db.get_recent_notes(limit=1)
+    if not notes:
+        await update.message.reply_text("Nema bilješki za slanje u Notion.")
+        return
+
+    n = notes[0]
+    ok, msg = append_notion_entry("biljeska", n["text"], created_at=n["created_at"])
+    await update.message.reply_text(
+        f"Poslana zadnja bilješka u Notion (#{n['id']})."
+        if ok
+        else f"Greška pri slanju u Notion: {msg}"
+    )
 
 
 async def _reply_mjeseci(update: Update, args: list[str]):
@@ -328,6 +363,12 @@ async def cmd_sedmica(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await _reply_sedmica(update, context.args or [])
 
 
+async def cmd_notion(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_allowed(update) or not update.message:
+        return
+    await _reply_notion(update, context.args or [])
+
+
 async def cmd_mjeseci(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_allowed(update) or not update.message:
         return
@@ -404,6 +445,9 @@ async def on_dot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if cmd == ".sedmica":
         await _reply_sedmica(update, args)
+        return
+    if cmd == ".notion":
+        await _reply_notion(update, args)
         return
     if cmd == ".mjeseci":
         await _reply_mjeseci(update, args)
@@ -522,6 +566,7 @@ def main():
     app = Application.builder().token(config.BOT_TOKEN).build()
     app.add_handler(CommandHandler("pomoc", cmd_pomoc))
     app.add_handler(CommandHandler("sedmica", cmd_sedmica))
+    app.add_handler(CommandHandler("notion", cmd_notion))
     app.add_handler(CommandHandler("mjeseci", cmd_mjeseci))
     app.add_handler(CommandHandler("fokus", cmd_fokus))
     app.add_handler(CommandHandler("nadji", cmd_nadji))

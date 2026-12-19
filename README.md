@@ -1,81 +1,82 @@
-moj_os
 
-Personal Telegram assistant and local workflow (tasks, expenses, notes, reminders, voice input, Notion sync, and email digests) running in Docker.
+```markdown
+# moj_os
 
-Key Features
+Personal CLI and Telegram assistant (Tiki) for tasks, expenses, notes, reminders, multi-account email digests, and local voice transcription.
 
-Natural text & voice input: parses notes, expenses, and tasks (core/parser.py, interfaces/telegram_bot.py) and transcribes voice messages (modules/voice_transcriber.py).
+## Highlights
 
-Reminders: schedules and periodically checks notifications in a SQLite database (modules/reminders.py, Europe/Sarajevo timezone).
+- **Natural-language parsing** (`core/parser.py`) for expenses (`KM`, `EUR`, number words), reminders (`za 15 min`, `sutra u 09:00`), tasks, and notes.
+- **SQLite storage** (`core/db.py`, `core/extensions.py`, `modules/reminders.py`) with undo, reclassification, search, exports, and daily focus goals.
+- **Telegram bot** (`interfaces/telegram_bot.py`) with `.dot` and `/slash` commands, inline voice reclassification, scheduled reminders, and morning digest.
+- **Multi-account IMAP digest** (`modules/email_digest.py`) prioritizing human/work mail while filtering out OTP, security alerts, and promos.
+- **Local Whisper transcription** (`modules/voice_transcriber.py`) via `faster-whisper` + `ffmpeg`.
+- **Safe housekeeping** (`modules/downloads_cleaner.py` with dry-run default, `scripts/backup.db.ps1` with retention).
 
-Privacy-focused multi-account IMAP digest: fetches unread messages across accounts while filtering OTP/security/promo senders and using SHOW_BODY_CHARS = 0 (sender and subject only in Telegram, no email bodies).
+## Project Layout
 
-Reports & utilities: monthly stats, month-over-month comparisons, daily focus, .notion syncing, and Downloads cleanup (modules/notion_sync.py, modules/downloads_cleaner.py, modules/exporter.py).
+```text
+moj_os/
+├── core/
+│   ├── config.py
+│   ├── db.py
+│   ├── extensions.py
+│   └── parser.py
+├── interfaces/
+│   ├── cli.py
+│   └── telegram_bot.py
+├── modules/
+│   ├── downloads_cleaner.py
+│   ├── email_digest.py
+│   ├── exporter.py
+│   ├── notion_sync.py
+│   ├── reminders.py
+│   └── voice_transcriber.py
+├── scripts/
+│   └── backup.db.ps1
+├── Dockerfile
+├── docker-compose.yml
+├── .dockerignore
+└── .gitignore
+```
 
-Project Structure
+## Quick Start
 
-core/ — config, database (db.py), extensions, and parser
+### Local (CLI)
 
-interfaces/ — Telegram bot and CLI
+```bash
+python -m interfaces.cli "kafa 3.5"
+python -m interfaces.cli "! zovi zubara"
+python -m interfaces.cli danas
+```
 
-modules/ — email_digest.py, reminders.py, voice_transcriber.py, notion_sync.py, downloads_cleaner.py, exporter.py
+### Docker (Telegram Bot)
 
-scripts/ — helper scripts (e.g. backup_db.ps1)
-
-docker-compose.yml, Dockerfile, .env.example
-
-Configuration (.env)
-
-Never commit .env (already ignored in .gitignore). For multiple Gmail accounts, use Google App Passwords (16 characters, no spaces) on a single line:
-
-BOT_TOKEN=
-ALLOWED_USER_ID=
-IMAP_ACCOUNTS=imap.gmail.com:993:account1@gmail.com:APP_PASS_1;imap.gmail.com:993:account2@gmail.com:APP_PASS_2
-NOTION_TOKEN=
-NOTION_PAGE_ID=
-
-Running (Docker Compose)
-
+```bash
+cp .env.example .env   # fill BOT_TOKEN, ALLOWED_USER_ID, optional IMAP / Notion vars
 docker compose up -d --build
+```
 
-If you only changed .env:
+## Environment Variables
 
-docker compose up -d --force-recreate
+| Variable | Purpose | Required |
+| --- | --- | --- |
+| `BOT_TOKEN` | Telegram Bot API token | Yes (bot) |
+| `ALLOWED_USER_ID` | Restrict bot access to your Telegram user ID | Recommended |
+| `WHISPER_MODEL` | `faster-whisper` model size (default: `small`) | No |
+| `WHISPER_LANGUAGE` | Transcription language code or `auto` (default: `bs`) | No |
+| `IMAP_ACCOUNTS` | Semicolon/newline list: `host:port:user:pass` | No |
+| `IMAP_HOST`, `IMAP_PORT`, `IMAP_USER`, `IMAP_PASS` | Single IMAP account fallback | No |
+| `NOTION_TOKEN`, `NOTION_PAGE_ID` | Auto-sync notes to Notion | No |
 
-Telegram Commands
+## Core Commands
 
-Both .command and /command forms are supported:
+- **Daily overview:** `.danas`, `.sedmica`, `.mjeseci [YYYY-MM]`, `.stat [YYYY-MM]`
+- **Entries:** `.biljeske`, `.zadnje`, `.nadji <query>`, `.gotovo <id>`, `.obrisi <kind> <id>`
+- **Focus & reminders:** `.fokus [a | b | c]`, `.podsjeti [when + text]`
+- **Integrations & tools:** `.email`, `.notion [text]`, `.ispravi <text>`, `.ocisti_downloads [apply]`, `.pomoc`
 
-.danas — open tasks, today's expenses, notes, and monthly total
+## Security Notes
 
-.biljeske / .zadnje — recent entries with IDs
-
-.sedmica — weekly summary and export status
-
-.mjeseci [YYYY-MM] / .stat [YYYY-MM] — spending comparison and statistics
-
-.fokus [goal1 | goal2 | goal3] / .fokus gotovo <1-3> — daily focus
-
-.nadji <query> — search across the database
-
-.gotovo <id> / .obrisi <biljeska|obaveza|trosak> <id> — manage entries
-
-.ispravi <text> — re-process the last voice message
-
-.podsjeti [time + text] — list or schedule reminders
-
-.email — digest of top unread emails
-
-.notion [text] — send a note to Notion
-
-.ocisti_downloads [apply] — dry-run or move files
-
-.pomoc — command list
-
-Security & Privacy
-
-Keep all secrets, tokens, and personal data strictly in .env, and keep local data/caches (data/, backups/, hf_cache/) out of Git.
-
-Set ALLOWED_USER_ID so only your Telegram account can trigger commands.
-
-If a password or token ever enters Git history, revoke and rotate it (deleting it in a new commit is not enough).
+Keep local state out of Git: `.env`, `data/*.db*`, `backups/`, `exports/`, `hf_cache/`, and `data/tmp_voice/` are ignored via `.gitignore` and `.dockerignore`.
+```

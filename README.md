@@ -1,26 +1,149 @@
-```markdown
-# moj_os
+<div align="center">
 
-[![Python 3.12](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Docker](https://img.shields.io/badge/docker-compose-2496ED?logo=docker&logoColor=white)](https://docs.docker.com/compose/)
-[![SQLite](https://img.shields.io/badge/storage-SQLite-003B57?logo=sqlite&logoColor=white)](https://www.sqlite.org/)
+```text
+ ███╗   ███╗ ██████╗      ██╗      ██████╗ ███████╗
+ ████╗ ████║██╔═══██╗     ██║     ██╔═══██╗██╔════╝
+ ██╔████╔██║██║   ██║     ██║     ██║   ██║███████╗
+ ██║╚██╔╝██║██║   ██║██   ██║     ██║   ██║╚════██║
+ ██║ ╚═╝ ██║╚██████╔╝╚█████╔╝     ╚██████╔╝███████║
+ ╚═╝     ╚═╝ ╚═════╝  ╚════╝       ╚═════╝ ╚══════╝
+```
 
-Personal CLI and Telegram assistant (**Tiki**) for tasks, expenses, notes, reminders, multi-account email digests, and local voice transcription.
+### Your life, one message away.
+
+**Tiki** is a personal CLI + Telegram assistant that turns plain sentences into tasks, expenses, notes and reminders, and tells you what actually matters in your inbox.
+
+<br>
+
+[![Python 3.12](https://img.shields.io/badge/python-3.12-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
+[![Docker](https://img.shields.io/badge/docker-compose-2496ED?style=for-the-badge&logo=docker&logoColor=white)](https://docs.docker.com/compose/)
+[![SQLite](https://img.shields.io/badge/storage-SQLite-003B57?style=for-the-badge&logo=sqlite&logoColor=white)](https://www.sqlite.org/)
+[![Telegram](https://img.shields.io/badge/interface-Telegram-26A5E4?style=for-the-badge&logo=telegram&logoColor=white)](https://core.telegram.org/bots/api)
+[![Whisper](https://img.shields.io/badge/voice-faster--whisper-111111?style=for-the-badge&logo=openai&logoColor=white)](https://github.com/SYSTRAN/faster-whisper)
+[![Local First](https://img.shields.io/badge/privacy-local--first-2ea44f?style=for-the-badge&logo=gnuprivacyguard&logoColor=white)](#-privacy--git-hygiene)
+
+<br>
+
+[**Quick Start**](#-quick-start) · [**Features**](#-features) · [**Commands**](#-commands) · [**Architecture**](#-architecture) · [**Configuration**](#-configuration)
+
+</div>
 
 ---
 
-## What It Does
+## ✨ Why moj_os?
 
-- **Natural-language capture** (`core/parser.py`) — parses expenses (`KM`, `EUR`, number words), reminders (`za 15 min`, `sutra u 09:00`), tasks, and notes.
-- **SQLite state & undo** (`core/db.py`, `core/extensions.py`, `modules/reminders.py`) — search, reclassification, exports, and daily focus goals.
-- **Telegram bot** (`interfaces/telegram_bot.py`) — `.dot` and `/slash` commands, inline voice reclassification, scheduled reminders, and morning digest.
-- **Multi-account IMAP digest** (`modules/email_digest.py`) — surfaces human and work mail while filtering out OTPs, security alerts, and promos.
-- **Local voice transcription** (`modules/voice_transcriber.py`) — offline speech-to-text via `faster-whisper` and `ffmpeg`.
-- **Safe housekeeping** (`modules/downloads_cleaner.py`, `scripts/backup.db.ps1`) — dry-run cleanup by default and rolling SQLite backups.
+> Type like you talk. Tiki figures out the rest.
+
+No forms, no dropdowns, no apps to open. Write `kafa 3.5` and it's an expense. Write `! zovi zubara` and it's a task. Send a voice message and it's transcribed **offline**, on your machine, then filed in the right place.
+
+```text
+┌─────────────────────────────────────────────────────────────┐
+│  you   ▸  kafa 3.5                                          │
+│  Tiki  ▸  ☕ Expense saved: 3.50 KM                          │
+│                                                             │
+│  you   ▸  ! zovi zubara                                     │
+│  Tiki  ▸  ✅ Task added                                      │
+│                                                             │
+│  you   ▸  .podsjeti za 15 min  izvadi veš                   │
+│  Tiki  ▸  ⏰ Reminder set                                    │
+│                                                             │
+│  you   ▸  🎤 (voice message)                                 │
+│  Tiki  ▸  📝 Transcribed locally, pick a category below     │
+└─────────────────────────────────────────────────────────────┘
+```
+
+<sub>Illustrative conversation. Exact replies may differ.</sub>
 
 ---
 
-## Project Layout
+## 🚀 Features
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+### 🧠 Natural-language capture
+Parses expenses (`KM`, `EUR`, number words), reminders (`za 15 min`, `sutra u 09:00`), tasks and notes from free text.
+
+<sub><code>core/parser.py</code></sub>
+
+</td>
+<td width="50%" valign="top">
+
+### 🗄️ SQLite state & undo
+Search, reclassification, exports and daily focus goals, all backed by a single local database.
+
+<sub><code>core/db.py</code> · <code>core/extensions.py</code> · <code>modules/reminders.py</code></sub>
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### 🤖 Telegram bot
+`.dot` and `/slash` commands, inline voice reclassification, scheduled reminders and a morning digest.
+
+<sub><code>interfaces/telegram_bot.py</code></sub>
+
+</td>
+<td width="50%" valign="top">
+
+### 📬 Multi-account email digest
+Surfaces human and work mail over IMAP while filtering out OTPs, security alerts and promos.
+
+<sub><code>modules/email_digest.py</code></sub>
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### 🎙️ Local voice transcription
+Offline speech-to-text via `faster-whisper` and `ffmpeg`. Your voice never leaves your machine.
+
+<sub><code>modules/voice_transcriber.py</code></sub>
+
+</td>
+<td width="50%" valign="top">
+
+### 🧹 Safe housekeeping
+Downloads cleanup that is **dry-run by default**, plus rolling SQLite backups.
+
+<sub><code>modules/downloads_cleaner.py</code> · <code>scripts/backup.db.ps1</code></sub>
+
+</td>
+</tr>
+</table>
+
+---
+
+## 🏗️ Architecture
+
+```mermaid
+flowchart LR
+    U([👤 You]) -->|text / voice| TG[Telegram Bot]
+    U -->|terminal| CLI[CLI]
+
+    TG --> P{{core/parser}}
+    CLI --> P
+
+    TG -.->|voice| W[faster-whisper + ffmpeg]
+    W --> P
+
+    P --> DB[(SQLite)]
+    DB <--> R[Reminders]
+    DB <--> E[Exporter]
+    DB <--> N[Notion Sync]
+
+    IMAP[(IMAP accounts)] --> D[Email Digest]
+    D --> TG
+    R --> TG
+```
+
+<details>
+<summary><b>📁 Project layout</b></summary>
+
+<br>
 
 ```text
 moj_os/
@@ -47,11 +170,13 @@ moj_os/
 └── docker-compose.yml
 ```
 
+</details>
+
 ---
 
-## Quick Start
+## ⚡ Quick Start
 
-### CLI
+### 🖥️ CLI
 
 ```bash
 python -m interfaces.cli "kafa 3.5"
@@ -59,41 +184,62 @@ python -m interfaces.cli "! zovi zubara"
 python -m interfaces.cli danas
 ```
 
-### Docker (Telegram Bot)
+### 🐳 Docker (Telegram Bot)
 
 ```bash
-cp .env.example .env
+cp .env.example .env     # add your BOT_TOKEN
 docker compose up -d --build
 ```
 
----
-
-## Commands
-
-| Group | Commands |
-| --- | --- |
-| **Overview** | `.danas`, `.sedmica`, `.mjeseci [YYYY-MM]`, `.stat [YYYY-MM]` |
-| **Entries** | `.biljeske`, `.zadnje`, `.nadji <query>`, `.gotovo <id>`, `.obrisi <kind> <id>` |
-| **Focus & reminders** | `.fokus [a \| b \| c]`, `.podsjeti [when + text]` |
-| **Tools & sync** | `.email`, `.notion [text]`, `.ispravi <text>`, `.ocisti_downloads [apply]`, `.pomoc` |
+That's it. Open Telegram, say hi to your bot, and type `.pomoc`.
 
 ---
 
-## Configuration
+## 🎮 Commands
+
+| | Group | Commands |
+| :-: | --- | --- |
+| 📊 | **Overview** | `.danas` · `.sedmica` · `.mjeseci [YYYY-MM]` · `.stat [YYYY-MM]` |
+| 📝 | **Entries** | `.biljeske` · `.zadnje` · `.nadji <query>` · `.gotovo <id>` · `.obrisi <kind> <id>` |
+| 🎯 | **Focus & reminders** | `.fokus [a \| b \| c]` · `.podsjeti [when + text]` |
+| 🔧 | **Tools & sync** | `.email` · `.notion [text]` · `.ispravi <text>` · `.ocisti_downloads [apply]` · `.pomoc` |
+
+---
+
+## ⚙️ Configuration
 
 | Variable | Purpose | Required |
-| --- | --- | --- |
-| `BOT_TOKEN` | Telegram Bot API token | Yes (bot) |
-| `ALLOWED_USER_ID` | Restrict bot access to your Telegram user ID | Recommended |
-| `WHISPER_MODEL` | `faster-whisper` model size (`small` default) | No |
-| `WHISPER_LANGUAGE` | Language code or `auto` (`bs` default) | No |
-| `IMAP_ACCOUNTS` | Semicolon or newline list: `host:port:user:pass` | No |
-| `IMAP_HOST`, `IMAP_PORT`, `IMAP_USER`, `IMAP_PASS` | Single IMAP account fallback | No |
-| `NOTION_TOKEN`, `NOTION_PAGE_ID` | Sync notes to Notion | No |
+| --- | --- | :-: |
+| `BOT_TOKEN` | Telegram Bot API token | ✅ bot |
+| `ALLOWED_USER_ID` | Restrict bot access to your Telegram user ID | ⭐ recommended |
+| `WHISPER_MODEL` | `faster-whisper` model size (`small` default) | ➖ |
+| `WHISPER_LANGUAGE` | Language code or `auto` (`bs` default) | ➖ |
+| `IMAP_ACCOUNTS` | Semicolon or newline list: `host:port:user:pass` | ➖ |
+| `IMAP_HOST`, `IMAP_PORT`, `IMAP_USER`, `IMAP_PASS` | Single IMAP account fallback | ➖ |
+| `NOTION_TOKEN`, `NOTION_PAGE_ID` | Sync notes to Notion | ➖ |
+
+> [!TIP]
+> Always set `ALLOWED_USER_ID`. Without it, anyone who finds your bot can talk to it.
 
 ---
 
-## Privacy & Git Hygiene
+## 🔒 Privacy & Git Hygiene
 
-Local runtime data stays out of Git and Docker build context via `.gitignore` and `.dockerignore`: `.env`, `data/*.db*`, `backups/`, `exports/`, `hf_cache/`, and `data/tmp_voice/`.
-```
+Everything runs on your machine. Local runtime data stays out of Git and the Docker build context via `.gitignore` and `.dockerignore`:
+
+| Ignored | What it is |
+| --- | --- |
+| `.env` | Secrets and tokens |
+| `data/*.db*` | Your SQLite database |
+| `backups/` | Rolling DB backups |
+| `exports/` | Exported data |
+| `hf_cache/` | Downloaded Whisper models |
+| `data/tmp_voice/` | Temporary voice files |
+
+---
+
+<div align="center">
+
+**Built with ☕ and a lot of `kafa 3.5`**
+
+</div>

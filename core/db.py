@@ -231,11 +231,86 @@ def undo_last_entry():
         return f"Obrisana zadnja obaveza #{row['id']}: {row['text']}"
 
 
+_WORD_NUMBERS = {
+    "jedan": 1,
+    "jedna": 1,
+    "jednu": 1,
+    "jedno": 1,
+    "dva": 2,
+    "dvije": 2,
+    "tri": 3,
+    "četiri": 4,
+    "cetiri": 4,
+    "pet": 5,
+    "šest": 6,
+    "sest": 6,
+    "sedam": 7,
+    "osam": 8,
+    "devet": 9,
+    "deset": 10,
+    "dvadeset": 20,
+    "trideset": 30,
+    "četrdeset": 40,
+    "cetrdeset": 40,
+    "pedeset": 50,
+    "šezdeset": 60,
+    "sezdeset": 60,
+    "sedamdeset": 70,
+    "osamdeset": 80,
+    "devedeset": 90,
+    "sto": 100,
+    "stotinu": 100,
+}
+
+_SCALE_WORDS = {
+    "hiljada": 1_000,
+    "hiljade": 1_000,
+    "hiljadu": 1_000,
+    "tisuca": 1_000,
+    "tisuća": 1_000,
+    "tisuću": 1_000,
+    "milion": 1_000_000,
+    "miliona": 1_000_000,
+    "milione": 1_000_000,
+    "milijun": 1_000_000,
+    "milijuna": 1_000_000,
+    "milijone": 1_000_000,
+    "milijune": 1_000_000,
+    "milijarda": 1_000_000_000,
+    "milijarde": 1_000_000_000,
+    "milijardu": 1_000_000_000,
+    "milijardi": 1_000_000_000,
+}
+
+
 def _extract_amount(text: str) -> float | None:
-    match = re.search(r"(\d+(?:[.,]\d{1,2})?)", text)
-    if not match:
-        return None
-    return float(match.group(1).replace(",", "."))
+    match = re.search(
+        r"(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)"
+        r"(?:\s*(hiljada|hiljade|hiljadu|tisuca|tisuća|tisuću|milion|miliona|milione|milijun|milijuna|milijone|milijune|milijarda|milijarde|milijardu|milijardi))?",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if match:
+        raw = match.group(1)
+        if re.fullmatch(r"\d{1,3}(?:\.\d{3})+", raw):
+            val = float(raw.replace(".", ""))
+        elif re.fullmatch(r"\d{1,3}(?:\.\d{3})+,\d{1,2}", raw):
+            val = float(raw.replace(".", "").replace(",", "."))
+        else:
+            val = float(raw.replace(",", "."))
+
+        scale_word = (match.group(2) or "").lower()
+        return val * _SCALE_WORDS.get(scale_word, 1)
+
+    cleaned_words = re.sub(r"[^a-zčćžšđ0-9\s]", " ", text.lower())
+    tokens = cleaned_words.split()
+    for i in range(len(tokens) - 1):
+        num_word = tokens[i]
+        scale_word = tokens[i + 1]
+        if num_word in _WORD_NUMBERS and scale_word in _SCALE_WORDS:
+            return float(_WORD_NUMBERS[num_word] * _SCALE_WORDS[scale_word])
+
+    return None
 
 
 def reclassify_last_entry(target_kind: str, fallback_text: str | None = None) -> str:

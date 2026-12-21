@@ -1,6 +1,7 @@
 import asyncio
 from datetime import datetime, time
 import logging
+from pathlib import Path
 import re
 import sqlite3
 from zoneinfo import ZoneInfo
@@ -18,6 +19,14 @@ from telegram.request import HTTPXRequest
 from core import config, db, extensions
 from core.config import BASE_DIR
 from core.parser import parse_reminder_text, process_input
+from modules.budgets_v2 import (
+    check_budget_alert,
+    format_budget_report,
+    guess_category,
+    init_budgets_db,
+    parse_budget_command,
+    set_budget,
+)
 from modules.delete_picker import (
     cancel_session,
     create_session,
@@ -29,14 +38,29 @@ from modules.delete_picker import (
 from modules.downloads_cleaner import clean_downloads
 from modules.email_digest import fetch_important_emails_summary, is_email_configured
 from modules.notion_sync import append_notion_entry, is_notion_configured
+from modules.recurring_v2 import (
+    add_recurring_habit,
+    init_recurring_db,
+    mark_habit_done,
+    parse_recurring_text,
+    pop_due_habits,
+)
 from modules.reminders import (
     add_reminder,
     init_reminders_db,
     list_pending_reminders,
     pop_due_reminders,
 )
+from modules.smart_helpers import (
+    export_month_files,
+    format_book_idea_entry,
+    is_book_idea,
+    normalize_book_idea_transcript,
+)
 
 TZ = ZoneInfo("Europe/Sarajevo")
+MOJ_OS_DB = str(BASE_DIR / "data" / "moj_os.db")
+HABITS_DB = str(BASE_DIR / "data" / "habits_v2.db")
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -48,7 +72,10 @@ def _get_db_path() -> str:
     db_path = getattr(config, "DB_PATH", None)
     if db_path:
         return str(db_path)
-    return str(BASE_DIR / "data" / "tiki.db")
+    reminders_path = BASE_DIR / "data" / "reminders.db"
+    if reminders_path.exists():
+        return str(reminders_path)
+    return MOJ_OS_DB
 
 
 def _delete_reminder_by_id(reminder_id: int) -> bool:
@@ -65,14 +92,23 @@ def _delete_reminder_by_id(reminder_id: int) -> bool:
 
 def _normalize_voice_reminder(transcript: str) -> str | None:
     cleaned = re.sub(r"\s+", " ", transcript.strip())
-    match = re.match(
-        r"^(?:\.?(?:podjeti|podsjeti|podsjetnik)(?:\s+me)?)\s+(.+)$",
+    match = re.search(
+        r"(?:^|[\s,.;:!?]+)(?:također\s+|isto\s+|i\s+)?\.?(?:podjeti|podsjeti|podsjetnik)(?:\s+me)?\s+(.+)$",
         cleaned,
         flags=re.IGNORECASE,
     )
-    if not match:
-        return None
-    return match.group(1).strip()
+    if match:
+        return match.group(1).strip()
+
+    fallback = re.search(
+        r"(?:^|[\s,.;:!?]+)(?:nemoj\s+zaboraviti|ne\s+zaboravi)\s+(.+)$",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    if fallback:
+        return fallback.group(1).strip()
+
+    return None
 
 
 def is_allowed(update: Update) -> bool:
@@ -122,6 +158,52 @@ def _normalize_delete_kind(raw_kind: str) -> str:
     return mapping.get(k, k)
 
 
+def _maybe_budget_alert(text: str, reply: str, month_str: str | None = None) -> str:
+    low_reply = (reply or "").lower()
+    looks_like_expense = (
+        "trošak" in low_reply
+        or "trosak" in low_reply
+        or bool(re.search(r"\b\d+(?:[.,]\d+)?\s*(?:km|bam|eur|€)\b", (text or "").lower()))
+    )
+    if not looks_like_expense:
+        return ""
+    cat = guess_category(text)
+    alert = check_budget_alert(cat, month_str=month_str, db_path=MOJ_OS_DB)
+    return f"\n{alert}" if alert else ""
+
+
+def _list_habits_text() -> str:
+    init_recurring_db(HABITS_DB)
+    conn = sqlite3.connect(HABITS_DB)
+    try:
+        rows = conn.execute(
+            """
+            SELECT id, title, schedule_type, weekday, time_hm, streak, last_done_date
+            FROM recurring_habits
+            WHERE active = 1
+            ORDER BY id
+            """
+        ).fetchall()
+    finally:
+        conn.close()
+
+    if not rows:
+        return "Nema aktivnih navika. Primjer: .navika svaki dan u 22:00 pisi knjigu"
+
+    days = ("pon", "uto", "sri", "čet", "pet", "sub", "ned")
+    lines = ["Aktivne navike:"]
+    for hid, title, sched, weekday, time_hm, streak, last_done in rows:
+        when = (
+            f"svaki dan u {time_hm}"
+            if sched == "daily"
+            else f"svaki {days[int(weekday)] if weekday is not None else '?'} u {time_hm}"
+        )
+        done_info = f", zadnje: {last_done}" if last_done else ""
+        lines.append(f"- #{hid} {title} ({when}, streak: {streak}{done_info})")
+    lines.append("Označi završeno: .navika_gotovo <id>")
+    return "\n".join(lines)
+
+
 async def _reply_pomoc(update: Update):
     if not update.message:
         return
@@ -130,7 +212,13 @@ async def _reply_pomoc(update: Update):
         "Tiki komande:",
         "- .danas — obaveze, današnji troškovi, bilješke i mjesečni zbir",
         "- .biljeske — zadnje bilješke sa ID-ovima",
+        "- .knjiga <tekst> — dodaj ideju/citat/poglavlje za knjigu",
+        "- .budzet [kategorija iznos] [YYYY-MM] — pregled ili postavljanje mjesečnog budžeta",
+        "- .navika <svaki dan|dan u HH:MM ...> — dodaj ponavljajuću naviku",
+        "- .navike — lista aktivnih navika i streakova",
+        "- .navika_gotovo <id> — označi naviku završenom za danas i uvećaj streak",
         "- .sedmica — pregled zadnjih 7 dana, kategorije, tagovi i status izvoza",
+        "- .izvoz [knjiga|knjige] [YYYY-MM] — izvoz bilješki/ideja i troškova",
         "- .notion [tekst] — pošalji bilješku u Notion (ili zadnju bilješku)",
         "- .mjeseci [YYYY-MM] — poređenje potrošnje sa prethodnim mjesecom",
         "- .fokus [cilj1 | cilj2 | cilj3] ili .fokus gotovo <1-3> — dnevni fokus",
@@ -144,10 +232,102 @@ async def _reply_pomoc(update: Update):
         "- .stat [YYYY-MM] — statistika po mjesecima ili detalji mjeseca",
         "- .ocisti_downloads [apply] — dry-run ili premještanje fajlova",
         "- .pomoc — ovaj pregled",
-        "\nRezervne / komande: /danas, /biljeske, /sedmica, /notion, /mjeseci, /fokus, /zadnje, /nadji, /gotovo, /obrisi, /ispravi, /podsjeti, /email, /stat, /ocisti_downloads, /pomoc",
+        "\nRezervne / komande: /danas, /biljeske, /knjiga, /budzet, /navika, /navike, /navika_gotovo, /sedmica, /izvoz, /notion, /mjeseci, /fokus, /zadnje, /nadji, /gotovo, /obrisi, /ispravi, /podsjeti, /email, /stat, /ocisti_downloads, /pomoc",
         "Bilješke se automatski šalju u Notion; običan tekst ili glasovna poruka ide u parser.",
     ]
     await update.message.reply_text("\n".join(lines))
+
+
+async def _reply_knjiga(update: Update, args: list[str]):
+    if not update.message:
+        return
+
+    raw = " ".join(args).strip()
+    if not raw:
+        await update.message.reply_text("Upotreba: .knjiga <ideja, citat ili poglavlje>")
+        return
+
+    entry = format_book_idea_entry(raw)
+    sent_at = update.message.date.astimezone(TZ).strftime("%Y-%m-%d %H:%M")
+    reply = process_input(entry, created_at=sent_at)
+    await update.message.reply_text(f"Sačuvana ideja za knjigu.\n{reply}")
+
+
+async def _reply_budzet(update: Update, args: list[str]):
+    if not update.message:
+        return
+
+    month = next((a for a in args if re.fullmatch(r"\d{4}-\d{2}", a)), None)
+    filtered = [a for a in args if a != month]
+    raw = " ".join(filtered).strip()
+
+    if not raw:
+        await update.message.reply_text(format_budget_report(month_str=month, db_path=MOJ_OS_DB))
+        return
+
+    parsed = parse_budget_command(raw)
+    if not parsed:
+        await update.message.reply_text("Upotreba: .budzet [kategorija iznos] [YYYY-MM]")
+        return
+
+    cat, limit_val = parsed
+    try:
+        set_budget(cat, limit_val, db_path=MOJ_OS_DB)
+    except ValueError as exc:
+        await update.message.reply_text(str(exc))
+        return
+
+    msg = f"Postavljen budžet [{cat}]: {limit_val:.2f} KM mjesečno."
+    alert = check_budget_alert(cat, month_str=month, db_path=MOJ_OS_DB)
+    if alert:
+        msg += f"\n{alert}"
+    await update.message.reply_text(msg)
+
+
+async def _reply_navika(update: Update, args: list[str]):
+    if not update.message:
+        return
+
+    raw = " ".join(args).strip()
+    if not raw:
+        await update.message.reply_text(_list_habits_text())
+        return
+
+    if not parse_recurring_text(raw):
+        await update.message.reply_text(
+            "Format: .navika svaki dan u 22:00 pisi knjigu ili .navika svaki ponedjeljak u 08:00 pregled"
+        )
+        return
+
+    try:
+        hid = add_recurring_habit(raw, db_path=HABITS_DB)
+    except ValueError as exc:
+        await update.message.reply_text(str(exc))
+        return
+    await update.message.reply_text(f"Dodana navika #{hid}.")
+
+
+async def _reply_navike(update: Update):
+    if not update.message:
+        return
+    await update.message.reply_text(_list_habits_text())
+
+
+async def _reply_navika_gotovo(update: Update, args: list[str]):
+    if not update.message:
+        return
+
+    if not args or not args[0].isdigit():
+        await update.message.reply_text("Upotreba: .navika_gotovo <id>")
+        return
+
+    hid = int(args[0])
+    now_local = datetime.now(TZ).replace(tzinfo=None)
+    streak = mark_habit_done(hid, now=now_local, db_path=HABITS_DB)
+    if streak is None:
+        await update.message.reply_text(f"Nema aktivne navike #{hid}.")
+        return
+    await update.message.reply_text(f"Navika #{hid} označena kao završena. Trenutni streak: {streak}.")
 
 
 async def _reply_biljeske(update: Update):
@@ -215,6 +395,34 @@ async def _reply_sedmica(update: Update, args: list[str]):
     digest = extensions.weekly_digest(days=days)
     exp_status = extensions.exports_status()
     await update.message.reply_text(f"{digest}\n- {exp_status}")
+
+
+async def _reply_izvoz(update: Update, args: list[str]):
+    if not update.message:
+        return
+
+    only_book = any(a.lower() in ("knjiga", "knjige", "ideje", "book") for a in args)
+    month = next((a for a in args if re.fullmatch(r"\d{4}-\d{2}", a)), None)
+
+    md_path, csv_path = export_month_files(
+        month_str=month,
+        moj_os_db=MOJ_OS_DB,
+        out_dir=str(BASE_DIR / "data" / "exports"),
+        only_book_ideas=only_book,
+    )
+
+    with open(md_path, "rb") as f_md:
+        await update.message.reply_document(
+            document=f_md,
+            filename=Path(md_path).name,
+        )
+
+    if csv_path and not only_book:
+        with open(csv_path, "rb") as f_csv:
+            await update.message.reply_document(
+                document=f_csv,
+                filename=Path(csv_path).name,
+            )
 
 
 async def _reply_notion(update: Update, args: list[str]):
@@ -411,14 +619,17 @@ async def _reply_ispravi(
 
     db.undo_last_entry()
     sent_at = update.message.date.astimezone(TZ).strftime("%Y-%m-%d %H:%M")
-    reply = process_input(new_text, created_at=sent_at)
-    tags = extensions.extract_tags(new_text)
+    normalized = normalize_book_idea_transcript(new_text) or new_text
+    reply = process_input(normalized, created_at=sent_at)
+    tags = extensions.extract_tags(normalized)
     tag_line = f"\nTagovi: {', '.join(f'#{t}' for t in tags)}" if tags else ""
+    book_line = "\nKategorija: ideja za knjigu" if is_book_idea(normalized) else ""
+    alert_line = _maybe_budget_alert(normalized, reply, month_str=sent_at[:7])
 
-    context.user_data["last_voice_transcript"] = new_text
+    context.user_data["last_voice_transcript"] = normalized
     context.user_data["last_voice_created_at"] = sent_at
     await update.message.reply_text(
-        f"Ispravljeno u: {new_text}\n\n{reply}{tag_line}",
+        f"Ispravljeno u: {normalized}\n\n{reply}{tag_line}{book_line}{alert_line}",
         reply_markup=_voice_reclassify_keyboard(),
     )
 
@@ -555,6 +766,36 @@ async def cmd_pomoc(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await _reply_pomoc(update)
 
 
+async def cmd_knjiga(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_allowed(update) or not update.message:
+        return
+    await _reply_knjiga(update, context.args or [])
+
+
+async def cmd_budzet(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_allowed(update) or not update.message:
+        return
+    await _reply_budzet(update, context.args or [])
+
+
+async def cmd_navika(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_allowed(update) or not update.message:
+        return
+    await _reply_navika(update, context.args or [])
+
+
+async def cmd_navike(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_allowed(update) or not update.message:
+        return
+    await _reply_navike(update)
+
+
+async def cmd_navika_gotovo(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_allowed(update) or not update.message:
+        return
+    await _reply_navika_gotovo(update, context.args or [])
+
+
 async def cmd_biljeske(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_allowed(update) or not update.message:
         return
@@ -577,6 +818,12 @@ async def cmd_sedmica(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_allowed(update) or not update.message:
         return
     await _reply_sedmica(update, context.args or [])
+
+
+async def cmd_izvoz(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_allowed(update) or not update.message:
+        return
+    await _reply_izvoz(update, context.args or [])
 
 
 async def cmd_notion(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -669,6 +916,18 @@ async def job_check_reminders(context: ContextTypes.DEFAULT_TYPE):
         )
 
 
+async def job_check_habits(context: ContextTypes.DEFAULT_TYPE):
+    if not config.ALLOWED_USER_ID:
+        return
+    now_local = datetime.now(TZ).replace(tzinfo=None)
+    due = pop_due_habits(now=now_local, db_path=HABITS_DB)
+    for hid, title, streak in due:
+        await context.bot.send_message(
+            chat_id=int(config.ALLOWED_USER_ID),
+            text=f"Navika #{hid}: {title} (streak: {streak}) — potvrdi sa .navika_gotovo {hid}",
+        )
+
+
 async def on_dot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_allowed(update) or not update.message or not update.message.text:
         return
@@ -679,6 +938,21 @@ async def on_dot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if cmd == ".pomoc":
         await _reply_pomoc(update)
+        return
+    if cmd == ".knjiga":
+        await _reply_knjiga(update, args)
+        return
+    if cmd in (".budzet", ".budžet"):
+        await _reply_budzet(update, args)
+        return
+    if cmd == ".navika":
+        await _reply_navika(update, args)
+        return
+    if cmd == ".navike":
+        await _reply_navike(update)
+        return
+    if cmd == ".navika_gotovo":
+        await _reply_navika_gotovo(update, args)
         return
     if cmd in (".biljeske", ".bilješke"):
         await _reply_biljeske(update)
@@ -691,6 +965,9 @@ async def on_dot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if cmd == ".sedmica":
         await _reply_sedmica(update, args)
+        return
+    if cmd == ".izvoz":
+        await _reply_izvoz(update, args)
         return
     if cmd == ".notion":
         await _reply_notion(update, args)
@@ -728,7 +1005,8 @@ async def on_dot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     sent_at = update.message.date.astimezone(TZ).strftime("%Y-%m-%d %H:%M")
     reply = process_input(update.message.text, created_at=sent_at)
-    await update.message.reply_text(reply)
+    alert_line = _maybe_budget_alert(update.message.text, reply, month_str=sent_at[:7])
+    await update.message.reply_text(f"{reply}{alert_line}")
 
 
 async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -737,7 +1015,8 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     sent_at = update.message.date.astimezone(TZ).strftime("%Y-%m-%d %H:%M")
     reply = process_input(update.message.text, created_at=sent_at)
-    await update.message.reply_text(reply)
+    alert_line = _maybe_budget_alert(update.message.text, reply, month_str=sent_at[:7])
+    await update.message.reply_text(f"{reply}{alert_line}")
 
 
 async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -784,16 +1063,21 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
             return
 
-    sent_at = update.message.date.astimezone(TZ).strftime("%Y-%m-%d %H:%M")
-    reply = process_input(transcript, created_at=sent_at)
-    tags = extensions.extract_tags(transcript)
-    tag_line = f"\nTagovi: {', '.join(f'#{t}' for t in tags)}" if tags else ""
+    book_normalized = normalize_book_idea_transcript(transcript)
+    input_text = book_normalized or transcript
 
-    context.user_data["last_voice_transcript"] = transcript
+    sent_at = update.message.date.astimezone(TZ).strftime("%Y-%m-%d %H:%M")
+    reply = process_input(input_text, created_at=sent_at)
+    tags = extensions.extract_tags(input_text)
+    tag_line = f"\nTagovi: {', '.join(f'#{t}' for t in tags)}" if tags else ""
+    book_line = "\nKategorija: ideja za knjigu" if is_book_idea(input_text) else ""
+    alert_line = _maybe_budget_alert(input_text, reply, month_str=sent_at[:7])
+
+    context.user_data["last_voice_transcript"] = input_text
     context.user_data["last_voice_created_at"] = sent_at
 
     await update.message.reply_text(
-        f"Čuo sam: {transcript}\n\n{reply}{tag_line}",
+        f"Čuo sam: {transcript}\n\n{reply}{tag_line}{book_line}{alert_line}",
         reply_markup=_voice_reclassify_keyboard(),
     )
 
@@ -839,6 +1123,8 @@ def main():
     db.init_db()
     extensions.init_extensions_tables()
     init_reminders_db()
+    init_budgets_db(MOJ_OS_DB)
+    init_recurring_db(HABITS_DB)
 
     request = HTTPXRequest(
         connect_timeout=15.0,
@@ -853,10 +1139,16 @@ def main():
         .build()
     )
     app.add_handler(CommandHandler("pomoc", cmd_pomoc))
+    app.add_handler(CommandHandler("knjiga", cmd_knjiga))
+    app.add_handler(CommandHandler("budzet", cmd_budzet))
+    app.add_handler(CommandHandler("navika", cmd_navika))
+    app.add_handler(CommandHandler("navike", cmd_navike))
+    app.add_handler(CommandHandler("navika_gotovo", cmd_navika_gotovo))
     app.add_handler(CommandHandler("biljeske", cmd_biljeske))
     app.add_handler(CommandHandler("podsjeti", cmd_podsjeti))
     app.add_handler(CommandHandler("email", cmd_email))
     app.add_handler(CommandHandler("sedmica", cmd_sedmica))
+    app.add_handler(CommandHandler("izvoz", cmd_izvoz))
     app.add_handler(CommandHandler("notion", cmd_notion))
     app.add_handler(CommandHandler("mjeseci", cmd_mjeseci))
     app.add_handler(CommandHandler("fokus", cmd_fokus))
@@ -886,6 +1178,12 @@ def main():
             interval=30,
             first=10,
             name="check_reminders",
+        )
+        app.job_queue.run_repeating(
+            job_check_habits,
+            interval=30,
+            first=15,
+            name="check_habits",
         )
 
     print("Telegram bot radi...")

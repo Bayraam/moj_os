@@ -1,8 +1,10 @@
 ﻿venv/
+.venv/
 __pycache__/
 *.pyc
 .env
 data/*.db
+data/*.db-journal
 data/*.db-wal
 data/*.db-shm
 backups/
@@ -17,5 +19,6 @@ data/exports/
 !*.example.json
 data/tmp_voice/
 *.ogg
+*.oga
 *.wav
 hf_cache/

@@ -1,21 +1,36 @@
 $root = Split-Path -Parent $PSScriptRoot
-$db = Join-Path $root "data\moj_os.db"
 $backupDir = Join-Path $root "backups"
 $keep = 14
+$stamp = Get-Date -Format "yyyy-MM-dd_HH-mm"
 
-if (-not (Test-Path $db)) {
-    Write-Host "Baza nije pronadjena: $db"
+New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
+
+$dbs = @("moj_os.db", "reminders.db")
+$backedUp = 0
+
+foreach ($name in $dbs) {
+    $src = Join-Path $root "data\$name"
+    if (Test-Path $src) {
+        $base = [System.IO.Path]::GetFileNameWithoutExtension($name)
+        $target = Join-Path $backupDir ($base + "_" + $stamp + ".db")
+        Copy-Item $src $target -ErrorAction Stop
+        Write-Host "Backup sacuvan: $target"
+        $backedUp++
+    }
+    else {
+        Write-Host "Upozorenje - baza nije pronadjena: $src"
+    }
+}
+
+if ($backedUp -eq 0) {
     exit 1
 }
 
-New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
-$stamp = Get-Date -Format "yyyy-MM-dd_HH-mm"
-$target = Join-Path $backupDir "moj_os_$stamp.db"
-
-Copy-Item $db $target -ErrorAction Stop
-Write-Host "Backup sacuvan: $target"
-
-Get-ChildItem -Path $backupDir -Filter "moj_os_*.db" |
-    Sort-Object LastWriteTime -Descending |
-    Select-Object -Skip $keep |
-    Remove-Item -Force
+foreach ($name in $dbs) {
+    $base = [System.IO.Path]::GetFileNameWithoutExtension($name)
+    $pattern = $base + "_*.db"
+    Get-ChildItem -Path $backupDir -Filter $pattern |
+        Sort-Object LastWriteTime -Descending |
+        Select-Object -Skip $keep |
+        Remove-Item -Force
+}

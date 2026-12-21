@@ -135,6 +135,49 @@ Transcripts like `podsjeti me ...` are normalized and scheduled straight as remi
 
 ---
 
+## 🆕 v2 upgrade
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+### 💰 Category budgets
+`.budzet` / `/budzet` shows the monthly overview and sets limits in KM. After every expense, Tiki warns you once you cross the **80%** threshold.
+
+<sub><code>modules/budgets_v2.py</code></sub>
+
+</td>
+<td width="50%" valign="top">
+
+### 🔥 Recurring habits & streaks
+`.navika`, `.navike` and `.navika_gotovo <id>`, backed by a background check (`job_check_habits`) and its own database.
+
+<sub><code>modules/recurring_v2.py</code> · <code>data/habits_v2.db</code></sub>
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### 📖 Book ideas & separate exports
+`.knjiga <text>` captures an idea, and `.izvoz knjige [YYYY-MM]` exports the book notes separately as Markdown.
+
+<sub><code>modules/smart_helpers.py</code></sub>
+
+</td>
+<td width="50%" valign="top">
+
+### 💾 Backup & Docker
+Local backup of the SQLite databases (`data/moj_os.db`, `data/reminders.db`) into `backups/` before rebuilding the `tiki-bot` container.
+
+<sub><code>scripts/backup_db.ps1</code> · <code>docker-compose.yml</code></sub>
+
+</td>
+</tr>
+</table>
+
+---
+
 ## 🏗️ Architecture
 
 ```mermaid
@@ -179,9 +222,13 @@ moj_os/
 │   ├── exporter.py
 │   ├── notion_sync.py
 │   ├── reminders.py
+│   ├── budgets_v2.py
+│   ├── recurring_v2.py
+│   ├── smart_helpers.py
 │   └── voice_transcriber.py
 ├── scripts/
-│   └── backup.db.ps1
+│   ├── backup.db.ps1
+│   └── backup_db.ps1
 ├── .dockerignore
 ├── .gitignore
 ├── Dockerfile
@@ -220,6 +267,8 @@ That's it. Open Telegram, say hi to your bot, and type `.pomoc`.
 | 📊 | **Overview** | `.danas` · `.sedmica` · `.mjeseci [YYYY-MM]` · `.stat [YYYY-MM]` |
 | 📝 | **Entries** | `.biljeske` · `.zadnje` · `.nadji <query>` · `.gotovo <id>` · `.obrisi` (picker) · `.obrisi <kind> <id>` |
 | 🎯 | **Focus & reminders** | `.fokus [a \| b \| c]` · `.podsjeti [when + text]` |
+| 💰 | **Budgets & habits** | `.budzet` · `.navika` · `.navike` · `.navika_gotovo <id>` |
+| 📖 | **Book** | `.knjiga <text>` · `.izvoz knjige [YYYY-MM]` |
 | 🔧 | **Tools & sync** | `.email` · `.notion [text]` · `.ispravi <text>` · `.ocisti_downloads [apply]` · `.pomoc` |
 
 ---
@@ -248,7 +297,7 @@ Everything runs on your machine. Local runtime data stays out of Git and the Doc
 | Ignored | What it is |
 | --- | --- |
 | `.env` | Secrets and tokens |
-| `data/*.db*` | Your SQLite database |
+| `data/*.db*` | Your SQLite databases (including `habits_v2.db`) |
 | `backups/` | Rolling DB backups |
 | `exports/` | Exported data |
 | `hf_cache/` | Downloaded Whisper models |
